@@ -8,7 +8,7 @@ import { getStoredSupabaseConfig } from './storage.ts';
 export function getSupabaseCredentials(): { url: string; anonKey: string } | null {
   const env = (import.meta as any).env || {};
   const envUrl = env.VITE_SUPABASE_URL;
-  const envKey = env.VITE_SUPABASE_ANON_KEY;
+  const envKey = env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
   if (envUrl && envKey && !envUrl.includes('your-project') && !envKey.includes('your-anon-key')) {
     return { url: envUrl, anonKey: envKey };
