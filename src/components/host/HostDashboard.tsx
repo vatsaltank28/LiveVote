@@ -17,6 +17,7 @@ import {
   ChevronRight,
   BarChart3,
   Award,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   addPresenter,
@@ -30,6 +31,7 @@ import {
 } from '../../lib/db.ts';
 import { triggerHaptic } from '../../lib/haptics.ts';
 import { LeaderboardView } from '../leaderboard/LeaderboardView.tsx';
+import { ExportModal } from './ExportModal.tsx';
 import type { Room, Presenter, Participant, VoteProgress, LeaderboardItem } from '../../types.ts';
 
 interface HostDashboardProps {
@@ -58,12 +60,17 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
   const [newPresenterName, setNewPresenterName] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [hostTab, setHostTab] = useState<'control' | 'roster' | 'leaderboard'>('control');
 
-  const students = participants.filter((p) => !p.is_host && p.online !== false);
+  const allStudents = participants.filter((p) => !p.is_host);
+  const activeStudents = allStudents.filter((s) => s.online !== false);
   const isLocked = Boolean(currentPresenter?.locked_at);
   const isVotingOpen = room.voting_open && !isLocked;
   const isRevealedWaiting = Boolean(currentPresenter && !room.voting_open && !isLocked);
+
+  const remainingToVote = Math.max(0, voteProgress.totalEligible - voteProgress.votedCount);
+  const allVoted = voteProgress.totalEligible > 0 && voteProgress.votedCount >= voteProgress.totalEligible;
 
   // Quick Action Handlers
   const handleAddPresenter = async (e: React.FormEvent) => {
@@ -164,27 +171,6 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
     }
   };
 
-  const handleExportCSV = () => {
-    const headers = ['Rank', 'Presenter Name', 'Average Score', 'Total Score', 'Status'];
-    const rows = leaderboardItems.map((item) => [
-      item.isLocked ? item.rank : '—',
-      `"${item.name.replace(/"/g, '""')}"`,
-      item.averageScore !== null ? item.averageScore.toFixed(2) : '—',
-      item.totalScore !== null ? item.totalScore : '—',
-      item.isLocked ? 'Completed' : 'Pending',
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `LiveVote_${room.code}_Results.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
   // Find next presenter in line
   const nextInQueue = presenters.find((p) => p.locked_at === null && p.id !== currentPresenter?.id);
 
@@ -258,7 +244,7 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
         {/* Quick controls at bottom of projector */}
         <div className="pt-6 border-t border-zinc-800 flex items-center justify-between">
           <div className="text-xs text-zinc-500">
-            {students.length} connected students
+            {activeStudents.length} connected students
           </div>
           <div className="flex items-center gap-3">
             {isRevealedWaiting && (
@@ -306,7 +292,7 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
             Room {room.code}
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            {students.length} student{students.length === 1 ? '' : 's'} connected •{' '}
+            {activeStudents.length} student{activeStudents.length === 1 ? '' : 's'} connected •{' '}
             {presenters.filter((p) => p.locked_at !== null).length} of {presenters.length} presenters completed
           </p>
         </div>
@@ -360,7 +346,7 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
           }`}
         >
           <Users className="w-3.5 h-3.5" />
-          <span>Roster & Students ({students.length})</span>
+          <span>Roster & Students ({activeStudents.length})</span>
         </button>
 
         <button
@@ -413,21 +399,24 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                     </h1>
                   </div>
 
-                  {/* Live Vote Counter */}
-                  <div className="p-4 bg-zinc-50 rounded-2xl border border-zinc-200/80">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-semibold text-zinc-600 flex items-center gap-1.5">
+                  {/* Live Vote Counter / Voting Progress UI */}
+                  <div className="p-4 bg-zinc-50 rounded-2xl border border-zinc-200/80 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
                         <Users className="w-3.5 h-3.5 text-zinc-400" />
-                        Live Votes Received
+                        VOTING PROGRESS
                       </span>
                       <span className="text-sm font-black text-zinc-900 font-mono">
-                        {voteProgress.votedCount} of {voteProgress.totalEligible}
+                        {voteProgress.votedCount} of {voteProgress.totalEligible}{' '}
+                        {voteProgress.totalEligible === 1 ? 'student' : 'students'} voted
                       </span>
                     </div>
 
                     <div className="w-full h-2.5 bg-zinc-200 rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-indigo-600 rounded-full transition-all duration-300"
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          allVoted ? 'bg-emerald-500' : 'bg-indigo-600'
+                        }`}
                         style={{
                           width: `${
                             voteProgress.totalEligible > 0
@@ -437,22 +426,45 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                         }}
                       />
                     </div>
+
+                    <div className="flex items-center justify-between pt-0.5 text-xs">
+                      {allVoted ? (
+                        <span className="text-emerald-700 font-bold flex items-center gap-1">
+                          ✓ Everyone has voted
+                        </span>
+                      ) : (
+                        <span className="text-zinc-500 font-medium">
+                          {remainingToVote} {remainingToVote === 1 ? 'student' : 'students'} still voting
+                        </span>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Calculated Score if Locked */}
-                  {isLocked && currentPresenter.average_score !== null && (
-                    <div className="p-4 bg-emerald-50/80 border border-emerald-200 rounded-2xl flex items-center justify-between">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">
-                          Final Tally Computed
-                        </span>
-                        <div className="text-2xl font-black text-emerald-950 font-mono">
-                          {currentPresenter.average_score.toFixed(2)} / 10
+                  {/* Calculated Score & Locked Banner if Locked */}
+                  {isLocked && (
+                    <div className="p-4 bg-zinc-100/90 border border-zinc-300/80 rounded-2xl space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-black text-zinc-800 text-sm">
+                          <Lock className="w-4 h-4 text-zinc-600" />
+                          <span>🔒 Voting Locked</span>
                         </div>
+                        {currentPresenter.average_score !== null && (
+                          <div className="text-right">
+                            <span className="text-[10px] uppercase font-bold text-zinc-500 block">
+                              Final Score
+                            </span>
+                            <div className="text-2xl font-black text-zinc-950 font-mono">
+                              {currentPresenter.average_score.toFixed(2)} / 10
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <div className="text-right text-xs text-emerald-800 font-medium">
-                        Total score: {currentPresenter.total_score}
-                      </div>
+                      {currentPresenter.total_score !== null && (
+                        <div className="text-xs text-zinc-500 font-medium pt-1 border-t border-zinc-200 flex items-center justify-between">
+                          <span>Total Points: {currentPresenter.total_score}</span>
+                          <span>Votes Received: {voteProgress.votedCount}</span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -670,52 +682,88 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
         <div className="bg-white rounded-3xl p-6 border border-zinc-200/90 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-zinc-900">
-                Connected Students ({students.length})
-              </h3>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-zinc-500">
+                  PARTICIPANTS {activeStudents.length}
+                </span>
+                {allStudents.length > activeStudents.length && (
+                  <span className="text-[11px] font-semibold text-zinc-400">
+                    ({allStudents.length - activeStudents.length} disconnected)
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Manage participants currently connected to this session
+                Active students connected to this live room
               </p>
             </div>
             <button
               onClick={onOpenQR}
-              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5" />
               <span>Invite More</span>
             </button>
           </div>
 
-          {students.length === 0 ? (
+          {allStudents.length === 0 ? (
             <div className="py-12 text-center text-zinc-400 text-sm">
               No students have joined yet. Share room code{' '}
               <span className="font-mono font-bold text-indigo-600">{room.code}</span> or scan QR code.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-              {students.map((student) => (
-                <div
-                  key={student.id}
-                  className="p-3 bg-zinc-50 rounded-2xl border border-zinc-200/80 flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center shrink-0">
-                      {student.display_name.charAt(0).toUpperCase()}
-                    </div>
-                    <span className="text-xs font-semibold text-zinc-900 truncate">
-                      {student.display_name}
-                    </span>
-                  </div>
+              {allStudents.map((student) => {
+                const isOnline = student.online !== false;
+                const hasVoted = Boolean(voteProgress.votedParticipantIds?.includes(student.id));
 
-                  <button
-                    onClick={() => handleKick(student.id, student.display_name)}
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
-                    title={`Kick ${student.display_name}`}
+                return (
+                  <div
+                    key={student.id}
+                    className={`p-3 rounded-2xl border flex items-center justify-between gap-2.5 transition-all ${
+                      !isOnline
+                        ? 'bg-zinc-50/60 border-zinc-200/60 opacity-75'
+                        : 'bg-zinc-50 border-zinc-200/90 shadow-xs'
+                    }`}
                   >
-                    <UserX className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="text-base select-none shrink-0" aria-label={isOnline ? 'Online' : 'Disconnected'}>
+                        {isOnline ? '🟢' : '🔴'}
+                      </span>
+                      <span className="text-xs font-bold text-zinc-900 truncate">
+                        {student.display_name}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!isOnline ? (
+                        <span className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-lg">
+                          Disconnected
+                        </span>
+                      ) : hasVoted ? (
+                        <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg flex items-center gap-1">
+                          ✓ Voted
+                        </span>
+                      ) : isVotingOpen ? (
+                        <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg flex items-center gap-1">
+                          ⏳ Voting
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-zinc-500 bg-zinc-100 px-2 py-0.5 rounded-lg">
+                          Ready
+                        </span>
+                      )}
+
+                      <button
+                        onClick={() => handleKick(student.id, student.display_name)}
+                        className="p-1 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                        title={`Kick ${student.display_name}`}
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -732,11 +780,11 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
               </p>
             </div>
             <button
-              onClick={handleExportCSV}
-              className="px-3.5 py-1.5 bg-zinc-900 hover:bg-black text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              onClick={() => setIsExportModalOpen(true)}
+              className="px-3.5 py-1.5 bg-zinc-900 hover:bg-black text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Export Results</span>
             </button>
           </div>
 
@@ -747,6 +795,16 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
           />
         </div>
       )}
+
+      {/* Excel Export Modal */}
+      <ExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        room={room}
+        presenters={presenters}
+        participants={participants}
+        leaderboardItems={leaderboardItems}
+      />
 
       {/* End Session Confirmation Modal */}
       {showEndConfirm && (

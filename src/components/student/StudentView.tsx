@@ -103,7 +103,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
   };
 
   const handleSubmit = async () => {
-    if (!currentPresenter || selectedScore === null || isSubmitting || voteProgress.hasVoted) return;
+    if (!currentPresenter || selectedScore === null || isSubmitting || voteProgress.hasVoted || isLocked || !isVotingOpen) return;
 
     setIsSubmitting(true);
     try {
@@ -341,9 +341,9 @@ export const StudentView: React.FC<StudentViewProps> = ({
               {/* Status Pill */}
               <div className="shrink-0">
                 {isLocked ? (
-                  <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-zinc-100 text-zinc-700 border border-zinc-200">
-                    <Lock className="w-3 h-3" />
-                    <span>Locked</span>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full bg-zinc-800 text-white shadow-xs">
+                    <Lock className="w-3 h-3 text-zinc-300" />
+                    <span>Voting has ended</span>
                   </span>
                 ) : isVotingOpen ? (
                   <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse">
@@ -387,30 +387,33 @@ export const StudentView: React.FC<StudentViewProps> = ({
           {/* Voting Action Container */}
           {isLocked ? (
             // State: Locked
-            <div className="bg-zinc-50 rounded-3xl p-6 border border-zinc-200 text-center space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-zinc-200/80 text-zinc-600 flex items-center justify-center mx-auto">
+            <div className="bg-zinc-50 rounded-3xl p-6 border border-zinc-200 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-zinc-200/80 text-zinc-700 flex items-center justify-center mx-auto">
                 <Lock className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-zinc-900">Voting Closed for this Presenter</h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  The host has locked the scores.
+                <h3 className="text-lg font-black text-zinc-900 tracking-tight">Voting has ended</h3>
+                <p className="text-xs text-zinc-500 mt-1">
+                  The host has locked scoring for this presenter.
                 </p>
               </div>
 
               {currentPresenter.average_score !== null && (
-                <div className="p-4 bg-white rounded-2xl border border-zinc-200/80 max-w-xs mx-auto shadow-xs">
+                <div className="p-4 bg-white rounded-2xl border border-zinc-200/80 max-w-xs mx-auto shadow-xs space-y-1">
                   <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400 block">
-                    Class Average
+                    Final Presenter Score
                   </span>
-                  <div className="text-3xl font-black text-indigo-700 font-mono mt-0.5">
+                  <div className="text-3xl font-black text-indigo-700 font-mono">
                     {currentPresenter.average_score.toFixed(2)}
                     <span className="text-sm font-semibold text-zinc-400"> / 10</span>
                   </div>
                   {voteProgress.myScore && (
-                    <p className="text-xs text-zinc-500 mt-1 font-medium">
-                      Your score was <span className="font-bold text-zinc-800">{voteProgress.myScore}/10</span>
-                    </p>
+                    <div className="text-xs text-zinc-600 font-medium pt-2 border-t border-zinc-100 flex items-center justify-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>
+                        Your score was <strong className="text-zinc-900">{voteProgress.myScore}/10</strong>
+                      </span>
+                    </div>
                   )}
                 </div>
               )}

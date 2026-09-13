@@ -71,6 +71,7 @@ export interface VoteProgress {
   totalEligible: number;
   hasVoted: boolean;
   myScore?: number;
+  votedParticipantIds?: string[];
 }
 
 export type ConnectionMode = 'supabase' | 'local_channel';

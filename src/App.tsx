@@ -3,6 +3,7 @@ import confetti from 'canvas-confetti';
 import { Header } from './components/common/Header.tsx';
 import { QRCodeModal } from './components/common/QRCodeModal.tsx';
 import { SupabaseSetupModal } from './components/common/SupabaseSetupModal.tsx';
+import { ToastFeed, ToastMessage } from './components/common/ToastFeed.tsx';
 import { JoinScreen } from './components/join/JoinScreen.tsx';
 import { StudentView } from './components/student/StudentView.tsx';
 import { HostDashboard } from './components/host/HostDashboard.tsx';
@@ -54,11 +55,25 @@ export default function App() {
   const [showSupabase, setShowSupabase] = useState(false);
   const [projectorMode, setProjectorMode] = useState(false);
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
-  const [hostNotice, setHostNotice] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [urlCode, setUrlCode] = useState<string>('');
 
   const prevRoomStatusRef = useRef<string | null>(null);
-  const hostNoticeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const prevPresenterIdRef = useRef<string | null>(null);
+  const prevLockedRef = useRef<boolean>(false);
+  const allVotedNotifiedRef = useRef<string | null>(null);
+
+  const addToast = useCallback((message: string, type?: ToastMessage['type']) => {
+    const id = Math.random().toString(36).substring(2, 9);
+    setToasts((prev) => [...prev.slice(-4), { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   // Check URL params on load for ?code=ABCDEF
   useEffect(() => {
@@ -120,15 +135,14 @@ export default function App() {
           handleLeave();
         }
       },
+      onParticipantJoined: (info) => {
+        if (session.isHost) {
+          addToast(`🟢 ${info.displayName} joined the room`, 'join');
+        }
+      },
       onParticipantLeft: (info) => {
         if (session.isHost) {
-          setHostNotice(`${info.displayName} left the room`);
-          if (hostNoticeTimeoutRef.current) {
-            clearTimeout(hostNoticeTimeoutRef.current);
-          }
-          hostNoticeTimeoutRef.current = setTimeout(() => {
-            setHostNotice(null);
-          }, 4000);
+          addToast(`🔴 ${info.displayName} left the room`, 'leave');
         }
       },
       onStatusChange: (status) => {
@@ -139,7 +153,57 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [session?.roomId, session?.participantId]);
+  }, [session?.roomId, session?.participantId, session?.isHost, addToast]);
+
+  const currentPresenter =
+    presenters.find((p) => p.id === room?.current_presenter_id) || null;
+
+  // Activity toast listeners for Presenter & Lock events
+  useEffect(() => {
+    if (!session?.isHost) return;
+
+    if (currentPresenter) {
+      if (prevPresenterIdRef.current && prevPresenterIdRef.current !== currentPresenter.id) {
+        addToast(`🎤 ${currentPresenter.name} is now presenting`, 'presenting');
+        allVotedNotifiedRef.current = null;
+        prevLockedRef.current = Boolean(currentPresenter.locked_at);
+      } else if (!prevPresenterIdRef.current && currentPresenter.id) {
+        prevPresenterIdRef.current = currentPresenter.id;
+        prevLockedRef.current = Boolean(currentPresenter.locked_at);
+      }
+
+      const isNowLocked = Boolean(currentPresenter.locked_at);
+      if (!prevLockedRef.current && isNowLocked) {
+        addToast('🔒 Voting locked', 'locked');
+      }
+      prevLockedRef.current = isNowLocked;
+      prevPresenterIdRef.current = currentPresenter.id;
+    } else {
+      prevPresenterIdRef.current = null;
+      prevLockedRef.current = false;
+    }
+  }, [currentPresenter, session?.isHost, addToast]);
+
+  // Activity toast for Everyone has voted
+  useEffect(() => {
+    if (!session?.isHost || !currentPresenter || currentPresenter.locked_at || !room?.voting_open) return;
+
+    if (
+      voteProgress.totalEligible > 0 &&
+      voteProgress.votedCount >= voteProgress.totalEligible &&
+      allVotedNotifiedRef.current !== currentPresenter.id
+    ) {
+      allVotedNotifiedRef.current = currentPresenter.id;
+      addToast('✓ Everyone has voted', 'all_voted');
+    }
+  }, [
+    voteProgress.votedCount,
+    voteProgress.totalEligible,
+    session?.isHost,
+    currentPresenter,
+    room?.voting_open,
+    addToast,
+  ]);
 
   // Refresh progress helper
   const handleRefreshProgress = useCallback(async () => {
@@ -260,9 +324,6 @@ export default function App() {
     setProjectorMode(false);
   };
 
-  const currentPresenter =
-    presenters.find((p) => p.id === room?.current_presenter_id) || null;
-
   const leaderboardItems = buildLeaderboard(
     presenters,
     room?.current_presenter_id || null
@@ -270,18 +331,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-100/60 text-zinc-900 flex flex-col font-sans selection:bg-indigo-500 selection:text-white antialiased">
-      {/* Host participant leave/disconnect notification */}
-      {hostNotice && (
-        <div className="bg-zinc-900 text-zinc-100 text-xs font-medium py-2.5 px-4 text-center flex items-center justify-center gap-2 border-b border-zinc-800 shadow-md transition-all">
-          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-          <span>{hostNotice}</span>
-          <button
-            onClick={() => setHostNotice(null)}
-            className="text-zinc-400 hover:text-white text-xs ml-3 underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
+      {/* Non-blocking Host Activity Toasts */}
+      {session?.isHost && (
+        <ToastFeed toasts={toasts} onDismiss={dismissToast} />
       )}
 
       {/* Kicked or Room Ended notice */}

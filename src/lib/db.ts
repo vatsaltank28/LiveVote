@@ -804,11 +804,22 @@ export async function getVoteProgress(
         }
       }
 
+      // 4. Get list of participant IDs who have voted for this presenter
+      let votedParticipantIds: string[] = [];
+      const { data: votedRows } = await client
+        .from('votes')
+        .select('participant_id')
+        .eq('presenter_id', presenterId);
+      if (votedRows && votedRows.length > 0) {
+        votedParticipantIds = votedRows.map((v) => v.participant_id);
+      }
+
       return {
         votedCount,
         totalEligible: Math.max(totalEligible, votedCount),
         hasVoted,
         myScore,
+        votedParticipantIds,
       };
     } catch (err) {
       console.warn('Supabase getVoteProgress error:', err);
@@ -830,12 +841,14 @@ export async function getVoteProgress(
   const myVote = votes.find((v) => v.participant_id === participantId);
   const hasVoted = Boolean(myVote) || myLocalScore !== null;
   const myScore = myVote ? myVote.score : (myLocalScore ?? undefined);
+  const votedParticipantIds = votes.map((v) => v.participant_id);
 
   return {
     votedCount: votes.length,
     totalEligible: Math.max(studentCount, votes.length || 1),
     hasVoted,
     myScore,
+    votedParticipantIds,
   };
 }
 
@@ -896,11 +909,47 @@ export async function endSession(roomId: string): Promise<void> {
 }
 
 /**
+ * Retrieve exact vote counts for an array of presenters (used for leaderboard & Excel export)
+ */
+export async function getVoteCountsForRoom(
+  roomId: string,
+  presenterIds: string[]
+): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  const client = getSupabaseClient();
+
+  if (client && presenterIds.length > 0) {
+    try {
+      await Promise.all(
+        presenterIds.map(async (pId) => {
+          const { data, error } = await client.rpc('get_vote_count', { p_presenter_id: pId });
+          if (!error && typeof data === 'number') {
+            counts[pId] = data;
+          }
+        })
+      );
+      return counts;
+    } catch (err) {
+      console.warn('getVoteCountsForRoom error:', err);
+    }
+  }
+
+  // Local fallback
+  const store = loadLocalStore();
+  const votes = store.votes || {};
+  for (const pId of presenterIds) {
+    counts[pId] = (votes[pId] || []).length;
+  }
+  return counts;
+}
+
+/**
  * Build clean sorted leaderboard items from presenters list
  */
 export function buildLeaderboard(
   presenters: Presenter[],
-  currentPresenterId: string | null
+  currentPresenterId: string | null,
+  voteCounts?: Record<string, number>
 ): LeaderboardItem[] {
   // Sort locked presenters first by highest average score (or total score), then uncompleted ones
   const locked = presenters
@@ -921,29 +970,51 @@ export function buildLeaderboard(
 
   const items: LeaderboardItem[] = [];
 
+  let currentRank = 1;
   locked.forEach((p, idx) => {
+    if (idx > 0) {
+      const prev = locked[idx - 1];
+      const prevAvg = prev.average_score ?? 0;
+      const curAvg = p.average_score ?? 0;
+      const prevTot = prev.total_score ?? 0;
+      const curTot = p.total_score ?? 0;
+      if (curAvg !== prevAvg || curTot !== prevTot) {
+        currentRank = idx + 1;
+      }
+    }
+
+    const voteCount =
+      voteCounts && voteCounts[p.id] !== undefined
+        ? voteCounts[p.id]
+        : p.average_score && p.average_score > 0 && p.total_score
+        ? Math.max(1, Math.round(p.total_score / p.average_score))
+        : 0;
+
     items.push({
       id: p.id,
       name: p.name,
       orderIndex: p.order_index,
       averageScore: p.average_score,
       totalScore: p.total_score,
-      voteCount: 0,
+      voteCount,
       isLocked: true,
       isCurrent: p.id === currentPresenterId,
-      rank: idx + 1,
+      rank: currentRank,
       revealedAt: p.revealed_at,
     });
   });
 
   pending.forEach((p) => {
+    const voteCount =
+      voteCounts && voteCounts[p.id] !== undefined ? voteCounts[p.id] : 0;
+
     items.push({
       id: p.id,
       name: p.name,
       orderIndex: p.order_index,
       averageScore: null,
       totalScore: null,
-      voteCount: 0,
+      voteCount,
       isLocked: false,
       isCurrent: p.id === currentPresenterId,
       rank: 0,
@@ -966,6 +1037,7 @@ export interface SubscriptionHandlers {
   onVoteProgressUpdate?: (progress: VoteProgress) => void;
   onParticipantKicked?: (kickedId: string) => void;
   onParticipantLeft?: (info: { participantId: string; displayName: string }) => void;
+  onParticipantJoined?: (info: { participantId: string; displayName: string }) => void;
   onStatusChange?: (status: BackendStatus) => void;
 }
 
@@ -1046,9 +1118,13 @@ export function subscribeToRoom(
           }
           refreshState();
         })
-        .on('presence', { event: 'join' }, ({ key }: { key: string }) => {
+        .on('presence', { event: 'join' }, ({ key, newPresences }: { key: string; newPresences?: Array<{ displayName?: string }> }) => {
           if (isCleanedUp) return;
           onlineParticipantIds.add(key);
+          if (key !== participantId) {
+            const joinName = newPresences?.[0]?.displayName || 'A participant';
+            handlers.onParticipantJoined?.({ participantId: key, displayName: joinName });
+          }
           refreshState();
         })
         // Listen to room changes
