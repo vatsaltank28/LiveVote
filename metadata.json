@@ -1,0 +1,6 @@
+{
+  "name": "LiveVote",
+  "description": "Mobile-first, real-time classroom presentation scoring web app with instant presenter reveals, live tallying, and dynamic leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
