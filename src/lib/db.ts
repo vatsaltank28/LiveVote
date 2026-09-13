@@ -55,6 +55,7 @@ type ChannelMessage =
   | { type: 'PRESENTERS_UPDATE'; presenters: Presenter[] }
   | { type: 'VOTE_SUBMITTED'; presenterId: string; participantId: string; totalVotes: number }
   | { type: 'PARTICIPANT_KICKED'; participantId: string }
+  | { type: 'PARTICIPANT_LEFT'; participantId: string; displayName?: string }
   | { type: 'COUNTDOWN_START'; count: number };
 
 const localChannels: Record<string, BroadcastChannel> = {};
@@ -744,7 +745,8 @@ export async function submitVote(
 export async function getVoteProgress(
   roomId: string,
   presenterId: string,
-  participantId: string
+  participantId: string,
+  onlineParticipantIds?: Set<string>
 ): Promise<VoteProgress> {
   const client = getSupabaseClient(participantId);
 
@@ -759,7 +761,13 @@ export async function getVoteProgress(
         .select('id, is_host')
         .eq('room_id', roomId);
 
-      const totalEligible = (participants || []).filter((p) => !p.is_host).length || 1;
+      let eligibleList = (participants || []).filter((p) => !p.is_host);
+      if (onlineParticipantIds && onlineParticipantIds.size > 0) {
+        eligibleList = eligibleList.filter(
+          (p) => p.id === participantId || onlineParticipantIds.has(p.id)
+        );
+      }
+      const totalEligible = eligibleList.length || 1;
 
       // 2. Get vote count using RPC or count query
       let votedCount = 0;
@@ -810,7 +818,13 @@ export async function getVoteProgress(
   // Local fallback
   const store = loadLocalStore();
   const participants = store.participants[roomId] || [];
-  const studentCount = participants.filter((p) => !p.is_host).length;
+  let eligibleList = participants.filter((p) => !p.is_host);
+  if (onlineParticipantIds && onlineParticipantIds.size > 0) {
+    eligibleList = eligibleList.filter(
+      (p) => p.id === participantId || onlineParticipantIds.has(p.id)
+    );
+  }
+  const studentCount = eligibleList.length;
   const votes = (store.votes && store.votes[presenterId]) || [];
 
   const myVote = votes.find((v) => v.participant_id === participantId);
@@ -944,11 +958,14 @@ export function buildLeaderboard(
 // Realtime Subscription Engine
 // -----------------------------------------------------------------------------
 export interface SubscriptionHandlers {
+  displayName?: string;
+  isHost?: boolean;
   onRoomUpdate?: (room: Room) => void;
   onParticipantsUpdate?: (participants: Participant[]) => void;
   onPresentersUpdate?: (presenters: Presenter[]) => void;
   onVoteProgressUpdate?: (progress: VoteProgress) => void;
   onParticipantKicked?: (kickedId: string) => void;
+  onParticipantLeft?: (info: { participantId: string; displayName: string }) => void;
   onStatusChange?: (status: BackendStatus) => void;
 }
 
@@ -959,6 +976,8 @@ export function subscribeToRoom(
 ): () => void {
   let isCleanedUp = false;
   let supabaseChannel: any = null;
+  let onlineParticipantIds = new Set<string>();
+  let hasPresenceSynced = false;
 
   // Poll fallback for resilience across networks/frames
   const refreshState = async () => {
@@ -968,13 +987,24 @@ export function subscribeToRoom(
       if (room && handlers.onRoomUpdate) handlers.onRoomUpdate(room);
 
       const parts = await getParticipants(roomId);
-      if (handlers.onParticipantsUpdate) handlers.onParticipantsUpdate(parts);
+      let partsWithPresence: Participant[];
+      if (hasPresenceSynced && onlineParticipantIds.size > 0) {
+        partsWithPresence = parts.map((p) => ({
+          ...p,
+          online: p.id === participantId || onlineParticipantIds.has(p.id),
+        }));
+      } else {
+        partsWithPresence = parts.map((p) => ({ ...p, online: true }));
+      }
+
+      if (handlers.onParticipantsUpdate) handlers.onParticipantsUpdate(partsWithPresence);
 
       const pres = await getPresenters(roomId);
       if (handlers.onPresentersUpdate) handlers.onPresentersUpdate(pres);
 
       if (room?.current_presenter_id) {
-        const prog = await getVoteProgress(roomId, room.current_presenter_id, participantId);
+        const activeOnline = hasPresenceSynced && onlineParticipantIds.size > 0 ? onlineParticipantIds : undefined;
+        const prog = await getVoteProgress(roomId, room.current_presenter_id, participantId, activeOnline);
         if (handlers.onVoteProgressUpdate) handlers.onVoteProgressUpdate(prog);
       }
     } catch {
@@ -990,7 +1020,37 @@ export function subscribeToRoom(
   if (client) {
     try {
       supabaseChannel = client
-        .channel(`room_${roomId}`)
+        .channel(`room_${roomId}`, {
+          config: {
+            presence: {
+              key: participantId,
+            },
+          },
+        })
+        // Presence listeners
+        .on('presence', { event: 'sync' }, () => {
+          if (isCleanedUp) return;
+          hasPresenceSynced = true;
+          const state = supabaseChannel.presenceState();
+          const newOnline = new Set<string>(Object.keys(state));
+          newOnline.add(participantId);
+          onlineParticipantIds = newOnline;
+          refreshState();
+        })
+        .on('presence', { event: 'leave' }, ({ key, leftPresences }: { key: string; leftPresences?: Array<{ displayName?: string }> }) => {
+          if (isCleanedUp) return;
+          onlineParticipantIds.delete(key);
+          if (key !== participantId) {
+            const leftName = leftPresences?.[0]?.displayName || 'A participant';
+            handlers.onParticipantLeft?.({ participantId: key, displayName: leftName });
+          }
+          refreshState();
+        })
+        .on('presence', { event: 'join' }, ({ key }: { key: string }) => {
+          if (isCleanedUp) return;
+          onlineParticipantIds.add(key);
+          refreshState();
+        })
         // Listen to room changes
         .on(
           'postgres_changes',
@@ -1006,8 +1066,7 @@ export function subscribeToRoom(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'participants', filter: `room_id=eq.${roomId}` },
           async () => {
-            const parts = await getParticipants(roomId);
-            if (handlers.onParticipantsUpdate) handlers.onParticipantsUpdate(parts);
+            refreshState();
           }
         )
         // Listen to presenter reveals/locks
@@ -1026,7 +1085,8 @@ export function subscribeToRoom(
           async () => {
             const room = await getRoom(roomId);
             if (room?.current_presenter_id) {
-              const prog = await getVoteProgress(roomId, room.current_presenter_id, participantId);
+              const activeOnline = hasPresenceSynced && onlineParticipantIds.size > 0 ? onlineParticipantIds : undefined;
+              const prog = await getVoteProgress(roomId, room.current_presenter_id, participantId, activeOnline);
               if (handlers.onVoteProgressUpdate) handlers.onVoteProgressUpdate(prog);
             }
           }
@@ -1037,7 +1097,30 @@ export function subscribeToRoom(
             handlers.onParticipantKicked(payload.payload.participantId);
           }
         })
-        .subscribe((status) => {
+        .on('broadcast', { event: 'leave' }, (payload) => {
+          const pId = payload.payload?.participantId;
+          if (pId && pId !== participantId) {
+            onlineParticipantIds.delete(pId);
+            handlers.onParticipantLeft?.({
+              participantId: pId,
+              displayName: payload.payload.displayName || 'A participant',
+            });
+            refreshState();
+          }
+        })
+        .subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            try {
+              await supabaseChannel.track({
+                participantId,
+                displayName: handlers.displayName || 'Participant',
+                isHost: Boolean(handlers.isHost),
+                onlineAt: new Date().toISOString(),
+              });
+            } catch (err) {
+              console.warn('Presence track error:', err);
+            }
+          }
           if (handlers.onStatusChange) {
             handlers.onStatusChange({
               mode: 'supabase',
@@ -1075,6 +1158,16 @@ export function subscribeToRoom(
       case 'PARTICIPANT_KICKED':
         handlers.onParticipantKicked?.(msg.participantId);
         break;
+      case 'PARTICIPANT_LEFT':
+        if (msg.participantId !== participantId) {
+          onlineParticipantIds.delete(msg.participantId);
+          handlers.onParticipantLeft?.({
+            participantId: msg.participantId,
+            displayName: msg.displayName || 'A participant',
+          });
+          refreshState();
+        }
+        break;
     }
   };
 
@@ -1095,15 +1188,57 @@ export function subscribeToRoom(
   // Background sync interval (every 2.5s) to guarantee no state is ever missed
   const intervalId = setInterval(refreshState, 2500);
 
+  // Window unload / pagehide handler for immediate disconnect broadcasting
+  const handlePageUnload = () => {
+    if (supabaseChannel) {
+      try {
+        supabaseChannel.send({
+          type: 'broadcast',
+          event: 'leave',
+          payload: { participantId, displayName: handlers.displayName },
+        });
+        supabaseChannel.untrack();
+      } catch {
+        // ignore
+      }
+    }
+    if (channel) {
+      try {
+        channel.postMessage({
+          type: 'PARTICIPANT_LEFT',
+          participantId,
+          displayName: handlers.displayName,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  window.addEventListener('pagehide', handlePageUnload);
+  window.addEventListener('beforeunload', handlePageUnload);
+
   // Return unsubscribe cleanup function
   return () => {
     isCleanedUp = true;
     clearInterval(intervalId);
+    window.removeEventListener('pagehide', handlePageUnload);
+    window.removeEventListener('beforeunload', handlePageUnload);
     if (channel) {
       channel.removeEventListener('message', handleBroadcastMessage);
     }
     window.removeEventListener('storage', handleStorageEvent);
     if (supabaseChannel && client) {
+      try {
+        supabaseChannel.send({
+          type: 'broadcast',
+          event: 'leave',
+          payload: { participantId, displayName: handlers.displayName },
+        });
+        supabaseChannel.untrack().catch(() => {});
+      } catch {
+        // ignore
+      }
       client.removeChannel(supabaseChannel);
     }
   };

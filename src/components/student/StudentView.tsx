@@ -182,12 +182,12 @@ export const StudentView: React.FC<StudentViewProps> = ({
             <div className="flex items-center justify-between text-xs font-semibold text-zinc-600 mb-2">
               <span className="flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-zinc-400" />
-                Classmates in Room ({participants.length})
+                Classmates in Room ({participants.filter((p) => p.online !== false).length})
               </span>
               <span className="text-[11px] text-emerald-600 font-bold">● Active</span>
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-              {participants.map((p) => (
+              {participants.filter((p) => p.online !== false).map((p) => (
                 <span
                   key={p.id}
                   className={`text-xs px-2.5 py-1 rounded-full border ${

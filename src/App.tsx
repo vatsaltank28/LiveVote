@@ -54,9 +54,11 @@ export default function App() {
   const [showSupabase, setShowSupabase] = useState(false);
   const [projectorMode, setProjectorMode] = useState(false);
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
+  const [hostNotice, setHostNotice] = useState<string | null>(null);
   const [urlCode, setUrlCode] = useState<string>('');
 
   const prevRoomStatusRef = useRef<string | null>(null);
+  const hostNoticeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Check URL params on load for ?code=ABCDEF
   useEffect(() => {
@@ -92,6 +94,8 @@ export default function App() {
     if (!session || !room) return;
 
     const unsubscribe = subscribeToRoom(session.roomId, session.participantId, {
+      displayName: session.displayName,
+      isHost: session.isHost,
       onRoomUpdate: (updatedRoom) => {
         setRoom(updatedRoom);
       },
@@ -114,6 +118,17 @@ export default function App() {
         if (kickedId === session.participantId && !session.isHost) {
           setKickedNotice('You were removed from this room by the host.');
           handleLeave();
+        }
+      },
+      onParticipantLeft: (info) => {
+        if (session.isHost) {
+          setHostNotice(`${info.displayName} left the room`);
+          if (hostNoticeTimeoutRef.current) {
+            clearTimeout(hostNoticeTimeoutRef.current);
+          }
+          hostNoticeTimeoutRef.current = setTimeout(() => {
+            setHostNotice(null);
+          }, 4000);
         }
       },
       onStatusChange: (status) => {
@@ -255,6 +270,20 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-100/60 text-zinc-900 flex flex-col font-sans selection:bg-indigo-500 selection:text-white antialiased">
+      {/* Host participant leave/disconnect notification */}
+      {hostNotice && (
+        <div className="bg-zinc-900 text-zinc-100 text-xs font-medium py-2.5 px-4 text-center flex items-center justify-center gap-2 border-b border-zinc-800 shadow-md transition-all">
+          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+          <span>{hostNotice}</span>
+          <button
+            onClick={() => setHostNotice(null)}
+            className="text-zinc-400 hover:text-white text-xs ml-3 underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Kicked or Room Ended notice */}
       {kickedNotice && (
         <div className="bg-rose-600 text-white text-xs font-semibold py-2.5 px-4 text-center flex items-center justify-center gap-2">
@@ -274,7 +303,7 @@ export default function App() {
           roomCode={room.code}
           isHost={session.isHost}
           displayName={session.displayName}
-          participantCount={participants.length}
+          participantCount={participants.filter((p) => p.online !== false).length}
           backendStatus={backendStatus}
           onOpenQR={() => setShowQR(true)}
           onOpenSupabase={() => setShowSupabase(true)}

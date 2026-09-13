@@ -60,7 +60,7 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [hostTab, setHostTab] = useState<'control' | 'roster' | 'leaderboard'>('control');
 
-  const students = participants.filter((p) => !p.is_host);
+  const students = participants.filter((p) => !p.is_host && p.online !== false);
   const isLocked = Boolean(currentPresenter?.locked_at);
   const isVotingOpen = room.voting_open && !isLocked;
   const isRevealedWaiting = Boolean(currentPresenter && !room.voting_open && !isLocked);
@@ -258,7 +258,7 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
         {/* Quick controls at bottom of projector */}
         <div className="pt-6 border-t border-zinc-800 flex items-center justify-between">
           <div className="text-xs text-zinc-500">
-            {participants.length} connected students
+            {students.length} connected students
           </div>
           <div className="flex items-center gap-3">
             {isRevealedWaiting && (

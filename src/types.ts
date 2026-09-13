@@ -21,6 +21,7 @@ export interface Participant {
   display_name: string;
   is_host: boolean;
   joined_at: string;
+  online?: boolean;
 }
 
 export interface Presenter {
