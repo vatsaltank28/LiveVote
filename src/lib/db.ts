@@ -763,12 +763,19 @@ export async function getVoteProgress(
 
       // 2. Get vote count using RPC or count query
       let votedCount = 0;
-      const { count } = await client
-        .from('votes')
-        .select('*', { count: 'exact', head: true })
-        .eq('presenter_id', presenterId);
+      const { data: rpcCount, error: rpcError } = await client
+        .rpc('get_vote_count', { p_presenter_id: presenterId });
 
-      votedCount = count || 0;
+      if (!rpcError && typeof rpcCount === 'number') {
+        votedCount = rpcCount;
+      } else {
+        const { count } = await client
+          .from('votes')
+          .select('*', { count: 'exact', head: true })
+          .eq('presenter_id', presenterId);
+
+        votedCount = count || 0;
+      }
 
       // 3. Check if current user voted
       let hasVoted = myLocalScore !== null;
