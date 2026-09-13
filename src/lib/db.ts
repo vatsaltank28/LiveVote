@@ -96,10 +96,13 @@ export async function checkBackendStatus(): Promise<BackendStatus> {
             supabaseConfigured: true,
           };
         } else {
+          const isPermError = error.code === '42501';
           return {
             mode: 'supabase',
             connected: false,
-            error: error.message,
+            error: isPermError
+              ? 'Database permission denied (42501): Please run the GRANT statements in Supabase SQL Editor (Click Database Settings for 1-click script)'
+              : error.message,
             supabaseConfigured: true,
           };
         }
@@ -123,6 +126,7 @@ export async function checkBackendStatus(): Promise<BackendStatus> {
 
 /**
  * Host creates a room: generates a unique code, saves host participant
+ * Enforces real Supabase database insertion when Supabase is configured.
  */
 export async function createRoom(hostName: string): Promise<{ room: Room; participant: Participant }> {
   const hostParticipantId = generateUUID();
@@ -133,45 +137,52 @@ export async function createRoom(hostName: string): Promise<{ room: Room; partic
   const client = getSupabaseClient(hostParticipantId);
 
   if (client) {
-    try {
-      // 1. Insert room
-      const { data: roomData, error: roomError } = await client
-        .from('rooms')
-        .insert({
-          id: roomId,
-          code,
-          host_participant_id: hostParticipantId,
-          status: 'active',
-          voting_open: false,
-          created_at: now,
-        })
-        .select()
-        .single();
+    // 1. Insert room into Supabase rooms table
+    const { data: roomData, error: roomError } = await client
+      .from('rooms')
+      .insert({
+        id: roomId,
+        code,
+        host_participant_id: hostParticipantId,
+        status: 'active',
+        voting_open: false,
+        created_at: now,
+      })
+      .select()
+      .single();
 
-      if (roomError) throw roomError;
-
-      // 2. Insert host participant
-      const { data: partData, error: partError } = await client
-        .from('participants')
-        .insert({
-          id: hostParticipantId,
-          room_id: roomId,
-          display_name: hostName.trim() || 'Professor',
-          is_host: true,
-          joined_at: now,
-        })
-        .select()
-        .single();
-
-      if (partError) throw partError;
-
-      return { room: roomData, participant: partData };
-    } catch (err) {
-      console.warn('Supabase createRoom failed, falling back to local store:', err);
+    if (roomError) {
+      console.error('Supabase room insert failed:', roomError);
+      if (roomError.code === '42501') {
+        throw new Error(
+          'Database permission denied (42501): Table privileges missing for anonymous role in Supabase. Please open Database Settings below and copy the 1-click GRANT script into Supabase SQL Editor.'
+        );
+      }
+      throw new Error(`Failed to create room in database: ${roomError.message}`);
     }
+
+    // 2. Insert host participant into Supabase participants table
+    const { data: partData, error: partError } = await client
+      .from('participants')
+      .insert({
+        id: hostParticipantId,
+        room_id: roomId,
+        display_name: hostName.trim() || 'Professor',
+        is_host: true,
+        joined_at: now,
+      })
+      .select()
+      .single();
+
+    if (partError) {
+      console.error('Supabase participant insert failed:', partError);
+      throw new Error(`Room created (${code}) but host registration failed: ${partError.message}`);
+    }
+
+    return { room: roomData, participant: partData };
   }
 
-  // Local fallback
+  // Local fallback (Only used when Supabase credentials are not provided)
   const store = loadLocalStore();
   const newRoom: Room = {
     id: roomId,
@@ -206,6 +217,7 @@ export async function createRoom(hostName: string): Promise<{ room: Room; partic
 
 /**
  * Find active room by 6-character code
+ * Hits the actual Supabase database table every time, from any device.
  */
 export async function findRoomByCode(code: string): Promise<Room | null> {
   const cleanCode = sanitizeRoomCode(code);
@@ -213,22 +225,27 @@ export async function findRoomByCode(code: string): Promise<Room | null> {
 
   const client = getSupabaseClient();
   if (client) {
-    try {
-      const { data, error } = await client
-        .from('rooms')
-        .select('*')
-        .eq('code', cleanCode)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+    const { data, error } = await client
+      .from('rooms')
+      .select('*')
+      .eq('code', cleanCode)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-      if (!error && data) return data;
-    } catch (err) {
-      console.warn('Supabase findRoomByCode query error, trying local:', err);
+    if (error) {
+      console.error('Supabase findRoomByCode query error:', error);
+      if (error.code === '42501') {
+        throw new Error(
+          'Database permission denied (42501): Please grant SELECT access to anon in Supabase SQL Editor.'
+        );
+      }
+      throw new Error(`Database error finding room: ${error.message}`);
     }
+    return data || null;
   }
 
-  // Local fallback
+  // Local fallback ONLY when Supabase is completely unconfigured
   const store = loadLocalStore();
   const room = Object.values(store.rooms).find((r) => r.code === cleanCode);
   return room || null;
@@ -240,12 +257,12 @@ export async function findRoomByCode(code: string): Promise<Room | null> {
 export async function getRoom(roomId: string): Promise<Room | null> {
   const client = getSupabaseClient();
   if (client) {
-    try {
-      const { data, error } = await client.from('rooms').select('*').eq('id', roomId).single();
-      if (!error && data) return data;
-    } catch (err) {
-      console.warn('Supabase getRoom error:', err);
+    const { data, error } = await client.from('rooms').select('*').eq('id', roomId).maybeSingle();
+    if (error) {
+      console.error('Supabase getRoom error:', error);
+      return null;
     }
+    return data || null;
   }
 
   const store = loadLocalStore();
@@ -262,63 +279,68 @@ export async function joinRoom(
 ): Promise<Participant> {
   const participantId = existingParticipantId || generateUUID();
   const now = new Date().toISOString();
+  const cleanName = displayName.trim() || 'Student';
   const client = getSupabaseClient(participantId);
 
   if (client) {
-    try {
-      // Check if participant already exists in room
-      const { data: existing } = await client
-        .from('participants')
-        .select('*')
-        .eq('room_id', roomId)
-        .eq('id', participantId)
-        .maybeSingle();
+    // Check if participant already exists in room
+    const { data: existing } = await client
+      .from('participants')
+      .select('*')
+      .eq('room_id', roomId)
+      .eq('id', participantId)
+      .maybeSingle();
 
-      if (existing) {
-        // Update display name if changed
-        if (existing.display_name !== displayName && displayName.trim()) {
-          const { data: updated } = await client
-            .from('participants')
-            .update({ display_name: displayName.trim() })
-            .eq('id', participantId)
-            .select()
-            .single();
-          return updated || existing;
-        }
-        return existing;
+    if (existing) {
+      // Update display name if changed
+      if (existing.display_name !== cleanName && cleanName) {
+        const { data: updated } = await client
+          .from('participants')
+          .update({ display_name: cleanName })
+          .eq('id', participantId)
+          .select()
+          .single();
+        return updated || existing;
       }
-
-      // Check if room's host_participant_id matches
-      const { data: roomData } = await client.from('rooms').select('host_participant_id').eq('id', roomId).single();
-      const isHost = roomData?.host_participant_id === participantId;
-
-      const { data, error } = await client
-        .from('participants')
-        .insert({
-          id: participantId,
-          room_id: roomId,
-          display_name: displayName.trim() || 'Student',
-          is_host: isHost,
-          joined_at: now,
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
-      return data;
-    } catch (err) {
-      console.warn('Supabase joinRoom error, fallback to local store:', err);
+      return existing;
     }
+
+    // Check if room's host_participant_id matches
+    const { data: roomData } = await client.from('rooms').select('host_participant_id').eq('id', roomId).maybeSingle();
+    const isHost = roomData?.host_participant_id === participantId;
+
+    const { data, error } = await client
+      .from('participants')
+      .insert({
+        id: participantId,
+        room_id: roomId,
+        display_name: cleanName,
+        is_host: isHost,
+        joined_at: now,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Supabase joinRoom error:', error);
+      if (error.code === '42501') {
+        throw new Error(
+          'Database permission denied (42501): Participants table needs INSERT permission in Supabase.'
+        );
+      }
+      throw new Error(`Failed to join room: ${error.message}`);
+    }
+    return data;
   }
 
-  // Local fallback
+  // Local fallback ONLY when Supabase not configured
   const store = loadLocalStore();
   const list = store.participants[roomId] || [];
   const existing = list.find((p) => p.id === participantId);
 
   if (existing) {
-    if (displayName.trim()) {
-      existing.display_name = displayName.trim();
+    if (cleanName) {
+      existing.display_name = cleanName;
       saveLocalStore(store);
       broadcastLocal(roomId, { type: 'PARTICIPANTS_UPDATE', participants: list });
     }
@@ -331,7 +353,7 @@ export async function joinRoom(
   const newPart: Participant = {
     id: participantId,
     room_id: roomId,
-    display_name: displayName.trim() || 'Student',
+    display_name: cleanName,
     is_host: isHost,
     joined_at: now,
   };
@@ -350,16 +372,14 @@ export async function joinRoom(
 export async function getParticipants(roomId: string): Promise<Participant[]> {
   const client = getSupabaseClient();
   if (client) {
-    try {
-      const { data, error } = await client
-        .from('participants')
-        .select('*')
-        .eq('room_id', roomId)
-        .order('joined_at', { ascending: true });
-      if (!error && data) return data;
-    } catch (err) {
-      console.warn('Supabase getParticipants error:', err);
-    }
+    const { data, error } = await client
+      .from('participants')
+      .select('*')
+      .eq('room_id', roomId)
+      .order('joined_at', { ascending: true });
+    if (!error && data) return data;
+    if (error) console.error('Supabase getParticipants error:', error);
+    return [];
   }
 
   const store = loadLocalStore();
@@ -372,16 +392,14 @@ export async function getParticipants(roomId: string): Promise<Participant[]> {
 export async function getPresenters(roomId: string): Promise<Presenter[]> {
   const client = getSupabaseClient();
   if (client) {
-    try {
-      const { data, error } = await client
-        .from('presenters')
-        .select('*')
-        .eq('room_id', roomId)
-        .order('order_index', { ascending: true });
-      if (!error && data) return data;
-    } catch (err) {
-      console.warn('Supabase getPresenters error:', err);
-    }
+    const { data, error } = await client
+      .from('presenters')
+      .select('*')
+      .eq('room_id', roomId)
+      .order('order_index', { ascending: true });
+    if (!error && data) return data;
+    if (error) console.error('Supabase getPresenters error:', error);
+    return [];
   }
 
   const store = loadLocalStore();
@@ -396,27 +414,27 @@ export async function addPresenter(roomId: string, name: string): Promise<Presen
   const presenters = await getPresenters(roomId);
   const nextOrder = presenters.length;
   const now = new Date().toISOString();
+  const cleanName = name.trim();
 
   const client = getSupabaseClient();
   if (client) {
-    try {
-      const { data, error } = await client
-        .from('presenters')
-        .insert({
-          id: presenterId,
-          room_id: roomId,
-          name: name.trim(),
-          order_index: nextOrder,
-          created_at: now,
-        })
-        .select()
-        .single();
+    const { data, error } = await client
+      .from('presenters')
+      .insert({
+        id: presenterId,
+        room_id: roomId,
+        name: cleanName,
+        order_index: nextOrder,
+        created_at: now,
+      })
+      .select()
+      .single();
 
-      if (error) throw error;
-      return data;
-    } catch (err) {
-      console.warn('Supabase addPresenter error:', err);
+    if (error) {
+      console.error('Supabase addPresenter error:', error);
+      throw new Error(`Failed to add presenter: ${error.message}`);
     }
+    return data;
   }
 
   // Local fallback
@@ -425,7 +443,7 @@ export async function addPresenter(roomId: string, name: string): Promise<Presen
   const newPres: Presenter = {
     id: presenterId,
     room_id: roomId,
-    name: name.trim(),
+    name: cleanName,
     order_index: list.length,
     revealed_at: null,
     voting_opened_at: null,
@@ -441,6 +459,15 @@ export async function addPresenter(roomId: string, name: string): Promise<Presen
 
   broadcastLocal(roomId, { type: 'PRESENTERS_UPDATE', presenters: list });
   return newPres;
+}
+
+/**
+ * Host manually enters presenter name in real-time and reveals them on stage immediately
+ */
+export async function createAndRevealPresenter(roomId: string, name: string): Promise<Presenter> {
+  const presenter = await addPresenter(roomId, name);
+  await revealPresenter(roomId, presenter.id);
+  return presenter;
 }
 
 /**

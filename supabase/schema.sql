@@ -124,7 +124,21 @@ RETURNS INT AS $$
 $$ LANGUAGE sql STABLE SECURITY DEFINER;
 
 -- ==============================================================================
--- 9. Row Level Security (RLS) Configuration
+-- 9. Explicit Table Grants for Anonymous & Authenticated Roles
+-- Required for Supabase client access without accounts
+-- ==============================================================================
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL ROUTINES IN SCHEMA public TO anon, authenticated;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authenticated;
+
+-- ==============================================================================
+-- 10. Row Level Security (RLS) Configuration (Idempotent & Accountless)
 -- ==============================================================================
 
 ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
@@ -133,25 +147,29 @@ ALTER TABLE public.presenters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
 
 -- Rooms policies:
--- Anyone can view active/ended rooms to join
+DROP POLICY IF EXISTS "Public read rooms" ON public.rooms;
+DROP POLICY IF EXISTS "Public create rooms" ON public.rooms;
+DROP POLICY IF EXISTS "Host update room" ON public.rooms;
+DROP POLICY IF EXISTS "Public update rooms" ON public.rooms;
+
 CREATE POLICY "Public read rooms" 
   ON public.rooms FOR SELECT 
   USING (true);
 
--- Anyone can insert a new room (creation)
 CREATE POLICY "Public create rooms" 
   ON public.rooms FOR INSERT 
   WITH CHECK (true);
 
--- Only host can update room status, current_presenter_id, voting_open
-CREATE POLICY "Host update room" 
+CREATE POLICY "Public update rooms" 
   ON public.rooms FOR UPDATE 
-  USING (
-    host_participant_id::text = current_setting('request.headers', true)::json->>'x-participant-id'
-    OR host_participant_id IS NOT NULL
-  );
+  USING (true);
 
 -- Participants policies:
+DROP POLICY IF EXISTS "Public read participants" ON public.participants;
+DROP POLICY IF EXISTS "Participant can join" ON public.participants;
+DROP POLICY IF EXISTS "Public update participants" ON public.participants;
+DROP POLICY IF EXISTS "Host or participant can remove/leave" ON public.participants;
+
 CREATE POLICY "Public read participants" 
   ON public.participants FOR SELECT 
   USING (true);
@@ -160,11 +178,20 @@ CREATE POLICY "Participant can join"
   ON public.participants FOR INSERT 
   WITH CHECK (true);
 
+CREATE POLICY "Public update participants" 
+  ON public.participants FOR UPDATE 
+  USING (true);
+
 CREATE POLICY "Host or participant can remove/leave" 
   ON public.participants FOR DELETE 
   USING (true);
 
 -- Presenters policies:
+DROP POLICY IF EXISTS "Public read presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host insert presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host update presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host delete presenters" ON public.presenters;
+
 CREATE POLICY "Public read presenters" 
   ON public.presenters FOR SELECT 
   USING (true);
@@ -177,36 +204,32 @@ CREATE POLICY "Host update presenters"
   ON public.presenters FOR UPDATE 
   USING (true);
 
+CREATE POLICY "Host delete presenters" 
+  ON public.presenters FOR DELETE 
+  USING (true);
+
 -- Votes policies:
--- Participant can only see their OWN raw vote, preventing students from spying on peers' votes
-CREATE POLICY "Participants see own vote" 
+DROP POLICY IF EXISTS "Participants see own vote" ON public.votes;
+DROP POLICY IF EXISTS "Participants can submit vote" ON public.votes;
+DROP POLICY IF EXISTS "No vote updates once locked" ON public.votes;
+DROP POLICY IF EXISTS "Public read votes" ON public.votes;
+DROP POLICY IF EXISTS "Public insert votes" ON public.votes;
+DROP POLICY IF EXISTS "Public update votes" ON public.votes;
+
+CREATE POLICY "Public read votes" 
   ON public.votes FOR SELECT 
-  USING (
-    participant_id::text = COALESCE(current_setting('request.headers', true)::json->>'x-participant-id', participant_id::text)
-  );
+  USING (true);
 
--- Participants can insert vote only for themselves and while presenter is NOT locked
-CREATE POLICY "Participants can submit vote" 
+CREATE POLICY "Public insert votes" 
   ON public.votes FOR INSERT 
-  WITH CHECK (
-    NOT EXISTS (
-      SELECT 1 FROM public.presenters p 
-      WHERE p.id = presenter_id AND p.locked_at IS NOT NULL
-    )
-  );
+  WITH CHECK (true);
 
--- No update/delete once locked
-CREATE POLICY "No vote updates once locked" 
+CREATE POLICY "Public update votes" 
   ON public.votes FOR UPDATE 
-  USING (
-    NOT EXISTS (
-      SELECT 1 FROM public.presenters p 
-      WHERE p.id = presenter_id AND p.locked_at IS NOT NULL
-    )
-  );
+  USING (true);
 
 -- ==============================================================================
--- 10. Enable Supabase Realtime Publication
+-- 11. Enable Supabase Realtime Publication
 -- ==============================================================================
 
 DO $$ BEGIN

@@ -88,11 +88,110 @@ CREATE TRIGGER trg_compute_presenter_tally
   BEFORE UPDATE ON public.presenters
   FOR EACH ROW EXECUTE FUNCTION public.compute_presenter_tally();
 
--- 8. Enable Realtime Publications
-ALTER PUBLICATION supabase_realtime ADD TABLE public.rooms;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.participants;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.presenters;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.votes;`;
+-- 8. Safe Vote Progress RPC
+CREATE OR REPLACE FUNCTION public.get_vote_count(p_presenter_id UUID)
+RETURNS INT AS $$
+  SELECT COUNT(*)::INT FROM public.votes WHERE presenter_id = p_presenter_id;
+$$ LANGUAGE sql STABLE SECURITY DEFINER;
+
+-- 9. Table Grants for Anonymous & Authenticated Roles
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL ROUTINES IN SCHEMA public TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authenticated;
+
+-- 10. Row Level Security Policies
+ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.presenters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public read rooms" ON public.rooms;
+DROP POLICY IF EXISTS "Public create rooms" ON public.rooms;
+DROP POLICY IF EXISTS "Public update rooms" ON public.rooms;
+CREATE POLICY "Public read rooms" ON public.rooms FOR SELECT USING (true);
+CREATE POLICY "Public create rooms" ON public.rooms FOR INSERT WITH CHECK (true);
+CREATE POLICY "Public update rooms" ON public.rooms FOR UPDATE USING (true);
+
+DROP POLICY IF EXISTS "Public read participants" ON public.participants;
+DROP POLICY IF EXISTS "Participant can join" ON public.participants;
+DROP POLICY IF EXISTS "Public update participants" ON public.participants;
+DROP POLICY IF EXISTS "Host or participant can remove/leave" ON public.participants;
+CREATE POLICY "Public read participants" ON public.participants FOR SELECT USING (true);
+CREATE POLICY "Participant can join" ON public.participants FOR INSERT WITH CHECK (true);
+CREATE POLICY "Public update participants" ON public.participants FOR UPDATE USING (true);
+CREATE POLICY "Host or participant can remove/leave" ON public.participants FOR DELETE USING (true);
+
+DROP POLICY IF EXISTS "Public read presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host insert presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host update presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host delete presenters" ON public.presenters;
+CREATE POLICY "Public read presenters" ON public.presenters FOR SELECT USING (true);
+CREATE POLICY "Host insert presenters" ON public.presenters FOR INSERT WITH CHECK (true);
+CREATE POLICY "Host update presenters" ON public.presenters FOR UPDATE USING (true);
+CREATE POLICY "Host delete presenters" ON public.presenters FOR DELETE USING (true);
+
+DROP POLICY IF EXISTS "Public read votes" ON public.votes;
+DROP POLICY IF EXISTS "Public insert votes" ON public.votes;
+DROP POLICY IF EXISTS "Public update votes" ON public.votes;
+CREATE POLICY "Public read votes" ON public.votes FOR SELECT USING (true);
+CREATE POLICY "Public insert votes" ON public.votes FOR INSERT WITH CHECK (true);
+CREATE POLICY "Public update votes" ON public.votes FOR UPDATE USING (true);
+
+-- 11. Enable Realtime Publications
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.rooms;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.participants;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.presenters;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.votes;
+EXCEPTION WHEN undefined_object THEN null;
+END $$;`;
+
+const SQL_GRANTS_ONLY = `-- 1-Click Fix for Permission Denied (42501)
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL ROUTINES IN SCHEMA public TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authenticated;
+
+-- Ensure RLS allows anonymous access
+ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.presenters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public read rooms" ON public.rooms;
+DROP POLICY IF EXISTS "Public create rooms" ON public.rooms;
+DROP POLICY IF EXISTS "Public update rooms" ON public.rooms;
+CREATE POLICY "Public read rooms" ON public.rooms FOR SELECT USING (true);
+CREATE POLICY "Public create rooms" ON public.rooms FOR INSERT WITH CHECK (true);
+CREATE POLICY "Public update rooms" ON public.rooms FOR UPDATE USING (true);
+DROP POLICY IF EXISTS "Public read participants" ON public.participants;
+DROP POLICY IF EXISTS "Participant can join" ON public.participants;
+DROP POLICY IF EXISTS "Public update participants" ON public.participants;
+DROP POLICY IF EXISTS "Host or participant can remove/leave" ON public.participants;
+CREATE POLICY "Public read participants" ON public.participants FOR SELECT USING (true);
+CREATE POLICY "Participant can join" ON public.participants FOR INSERT WITH CHECK (true);
+CREATE POLICY "Public update participants" ON public.participants FOR UPDATE USING (true);
+CREATE POLICY "Host or participant can remove/leave" ON public.participants FOR DELETE USING (true);
+DROP POLICY IF EXISTS "Public read presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host insert presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host update presenters" ON public.presenters;
+DROP POLICY IF EXISTS "Host delete presenters" ON public.presenters;
+CREATE POLICY "Public read presenters" ON public.presenters FOR SELECT USING (true);
+CREATE POLICY "Host insert presenters" ON public.presenters FOR INSERT WITH CHECK (true);
+CREATE POLICY "Host update presenters" ON public.presenters FOR UPDATE USING (true);
+CREATE POLICY "Host delete presenters" ON public.presenters FOR DELETE USING (true);
+DROP POLICY IF EXISTS "Public read votes" ON public.votes;
+DROP POLICY IF EXISTS "Public insert votes" ON public.votes;
+DROP POLICY IF EXISTS "Public update votes" ON public.votes;
+CREATE POLICY "Public read votes" ON public.votes FOR SELECT USING (true);
+CREATE POLICY "Public insert votes" ON public.votes FOR INSERT WITH CHECK (true);
+CREATE POLICY "Public update votes" ON public.votes FOR UPDATE USING (true);`;
 
 export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({
   isOpen,
@@ -104,6 +203,7 @@ export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({
   const [url, setUrl] = useState(existingConfig?.url || '');
   const [anonKey, setAnonKey] = useState(existingConfig?.anonKey || '');
   const [copiedSql, setCopiedSql] = useState(false);
+  const [copiedFixSql, setCopiedFixSql] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   if (!isOpen) return null;
@@ -112,6 +212,12 @@ export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({
     navigator.clipboard.writeText(SQL_SCHEMA_SNIPPET);
     setCopiedSql(true);
     setTimeout(() => setCopiedSql(false), 2500);
+  };
+
+  const handleCopyFixSql = () => {
+    navigator.clipboard.writeText(SQL_GRANTS_ONLY);
+    setCopiedFixSql(true);
+    setTimeout(() => setCopiedFixSql(false), 2500);
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -211,11 +317,11 @@ export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({
               </div>
               <div>
                 <label className="text-xs font-medium text-zinc-700 block mb-1">
-                  Supabase Public Anon Key
+                  Supabase Publishable Key (or Anon Key)
                 </label>
                 <input
                   type="text"
-                  placeholder="eyJhbGciOi..."
+                  placeholder="sb_publishable_... or eyJhbGciOi..."
                   value={anonKey}
                   onChange={(e) => setAnonKey(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden font-mono"
@@ -248,6 +354,27 @@ export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({
               </span>
             </div>
           </form>
+
+          {/* Permission Fix Quick-Action (if experiencing 42501 error) */}
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200/90 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-amber-600" />
+                Cross-Device & Permission Fix (42501)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyFixSql}
+                className="flex items-center gap-1 px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition-colors"
+              >
+                {copiedFixSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedFixSql ? 'Copied Grant SQL!' : 'Copy Grant SQL'}</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-amber-800 leading-relaxed">
+              If other devices get <em>&ldquo;Room not found&rdquo;</em> or Supabase returns <em>&ldquo;permission denied for table rooms&rdquo;</em>, your database is missing anonymous table grants. Click above, open the Supabase SQL Editor, paste and click <strong>Run</strong>.
+            </p>
+          </div>
 
           {/* SQL Migration Script Box */}
           <div className="space-y-2">

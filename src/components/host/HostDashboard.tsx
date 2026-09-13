@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   addPresenter,
+  createAndRevealPresenter,
   revealPresenter,
   openVoting,
   lockVoting,
@@ -79,20 +80,15 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
     }
   };
 
-  const handleLoadSampleRoster = async () => {
-    if (isProcessing) return;
+  const handleCreateAndReveal = async (nameToReveal?: string) => {
+    const targetName = (nameToReveal || newPresenterName).trim();
+    if (!targetName || isProcessing) return;
+
     setIsProcessing(true);
     try {
-      const sampleNames = [
-        'Alex Rivera — Quantum Computing',
-        'Maya Lin — Climate Modeling',
-        'Jordan Hayes — Autonomous Vehicles',
-        'Samira Khan — CRISPR Therapeutics',
-      ];
-      for (const name of sampleNames) {
-        await addPresenter(room.id, name);
-      }
-      triggerHaptic('success');
+      await createAndRevealPresenter(room.id, targetName);
+      setNewPresenterName('');
+      triggerHaptic('medium');
     } finally {
       setIsProcessing(false);
     }
@@ -536,61 +532,67 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                   <div>
                     <h3 className="text-lg font-bold text-zinc-900">No Active Presenter</h3>
                     <p className="text-xs text-zinc-500 mt-1 max-w-xs mx-auto">
-                      Choose a presenter from the list below or type a student’s name to reveal them on student screens.
+                      Enter the presenter’s name below to reveal them on student screens in real time.
                     </p>
                   </div>
 
-                  {presenters.length > 0 ? (
+                  {presenters.length > 0 && (
                     <button
                       onClick={() => handleReveal(presenters[0].id)}
+                      disabled={isProcessing}
                       className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold text-sm shadow-sm transition-all"
                     >
                       Reveal First Presenter ({presenters[0].name})
-                    </button>
-                  ) : (
-                    <button
-                      onClick={handleLoadSampleRoster}
-                      className="px-5 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-xl font-semibold text-xs transition-colors"
-                    >
-                      Load Sample Presentation Roster
                     </button>
                   )}
                 </div>
               )}
             </div>
 
-            {/* Quick Add Presenter Form */}
+            {/* Live Presenter Entry Form */}
             <div className="bg-white rounded-3xl p-5 border border-zinc-200/90 shadow-sm space-y-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-zinc-700 block">
-                Add Presenter to Queue
-              </span>
-              <form onSubmit={handleAddPresenter} className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="e.g. Maya Lin — AI Ethics"
-                  value={newPresenterName}
-                  onChange={(e) => setNewPresenterName(e.target.value)}
-                  className="flex-1 px-3.5 py-2.5 text-sm bg-zinc-50 border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
-                />
-                <button
-                  type="submit"
-                  disabled={!newPresenterName.trim() || isProcessing}
-                  className="px-4 py-2.5 bg-zinc-900 hover:bg-black text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add</span>
-                </button>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-zinc-700 block">
+                  Presenter Real-Time Entry
+                </span>
+                <span className="text-[11px] text-zinc-400">Type name as student presents</span>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleCreateAndReveal();
+                }}
+                className="space-y-2.5"
+              >
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Enter student or presentation name..."
+                    value={newPresenterName}
+                    onChange={(e) => setNewPresenterName(e.target.value)}
+                    className="flex-1 px-3.5 py-2.5 text-sm bg-zinc-50 border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={!newPresenterName.trim() || isProcessing}
+                    className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 transition-colors shadow-xs"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Reveal on Stage Now</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddPresenter}
+                    disabled={!newPresenterName.trim() || isProcessing}
+                    className="px-3.5 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Queue Only</span>
+                  </button>
+                </div>
               </form>
-
-              {presenters.length === 0 && (
-                <button
-                  type="button"
-                  onClick={handleLoadSampleRoster}
-                  className="text-xs text-indigo-600 hover:text-indigo-700 font-semibold"
-                >
-                  + Click to load sample 4-student presentation roster
-                </button>
-              )}
             </div>
           </div>
 
