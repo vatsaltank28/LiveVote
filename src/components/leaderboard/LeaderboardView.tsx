@@ -91,6 +91,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   <p className="text-xs font-bold text-zinc-900 truncate max-w-[95%] px-1" title={secondPlace.name}>
                     {secondPlace.name}
                   </p>
+                  {secondPlace.type === 'group' && (
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-purple-700 bg-purple-50 px-1.5 py-0.2 rounded border border-purple-200 mt-0.5">
+                      Group
+                    </span>
+                  )}
                   <div className="flex items-center gap-1 mt-0.5">
                     <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
                     <span className="text-xs sm:text-sm font-black text-zinc-800 font-mono">
@@ -130,6 +135,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   <p className="text-xs sm:text-sm font-black text-amber-950 truncate max-w-[95%] px-1" title={firstPlace.name}>
                     {firstPlace.name}
                   </p>
+                  {firstPlace.type === 'group' && (
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-purple-900 bg-amber-200/90 px-1.5 py-0.2 rounded border border-purple-300 mt-0.5">
+                      Group
+                    </span>
+                  )}
                   <div className="flex items-center gap-1 mt-0.5">
                     <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
                     <span className="text-sm sm:text-base font-black text-amber-900 font-mono">
@@ -169,6 +179,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   <p className="text-xs font-bold text-zinc-900 truncate max-w-[95%] px-1" title={thirdPlace.name}>
                     {thirdPlace.name}
                   </p>
+                  {thirdPlace.type === 'group' && (
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-purple-700 bg-purple-50 px-1.5 py-0.2 rounded border border-purple-200 mt-0.5">
+                      Group
+                    </span>
+                  )}
                   <div className="flex items-center gap-1 mt-0.5">
                     <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
                     <span className="text-xs sm:text-sm font-black text-zinc-800 font-mono">
@@ -235,10 +250,16 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       </div>
 
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-zinc-900 text-sm truncate">
                             {item.name}
                           </span>
+                          {item.type === 'group' && (
+                            <span className="text-[10px] font-bold uppercase text-purple-700 bg-purple-50 px-1.5 py-0.2 rounded border border-purple-200 flex items-center gap-0.5">
+                              <Users className="w-2.5 h-2.5" />
+                              Group ({item.members?.length || 2})
+                            </span>
+                          )}
                           {isHighlight && (
                             <span className="text-[10px] uppercase font-bold bg-indigo-600 text-white px-1.5 py-0.5 rounded-md">
                               Your Vote
@@ -250,6 +271,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                             </span>
                           )}
                         </div>
+                        {item.type === 'group' && item.members && item.members.length > 0 && (
+                          <div className="text-[11px] text-zinc-500 truncate max-w-xs mt-0.5" title={item.members.join(', ')}>
+                            {item.members.join(', ')}
+                          </div>
+                        )}
                         <span className="text-[11px] text-zinc-400 flex items-center gap-1 mt-0.5">
                           <Users className="w-3 h-3" />
                           {item.voteCount} {item.voteCount === 1 ? 'vote' : 'votes'}
@@ -296,6 +322,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     #{item.orderIndex + 1}
                   </span>
                   <span className="font-semibold truncate">{item.name}</span>
+                  {item.type === 'group' && (
+                    <span className="text-[9px] font-bold uppercase text-purple-700 bg-purple-50 px-1 py-0.2 rounded border border-purple-200 shrink-0">
+                      Group
+                    </span>
+                  )}
                 </div>
                 <div>
                   {item.id === currentPresenterId ? (

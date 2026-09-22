@@ -3,6 +3,14 @@
  */
 
 export type RoomStatus = 'active' | 'ended';
+export type PresenterType = 'individual' | 'group';
+
+export interface PresenterMember {
+  id: string;
+  presenter_id: string;
+  member_name: string;
+  created_at?: string;
+}
 
 export interface Room {
   id: string;
@@ -28,6 +36,9 @@ export interface Presenter {
   id: string;
   room_id: string;
   name: string;
+  type?: PresenterType;
+  members?: string[];
+  show_breakdown?: boolean;
   order_index: number;
   revealed_at: string | null;
   voting_opened_at: string | null;
@@ -45,6 +56,12 @@ export interface Vote {
   created_at: string;
 }
 
+export interface VoteBreakdown {
+  counts: Record<number, number>; // score 1..10 -> count
+  totalVotes: number;
+  maxCount: number;
+}
+
 export interface UserSession {
   participantId: string;
   displayName: string;
@@ -56,6 +73,8 @@ export interface UserSession {
 export interface LeaderboardItem {
   id: string;
   name: string;
+  type?: PresenterType;
+  members?: string[];
   orderIndex: number;
   averageScore: number | null;
   totalScore: number | null;

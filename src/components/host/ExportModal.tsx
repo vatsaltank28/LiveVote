@@ -41,10 +41,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         const votes = voteCounts[item.id] ?? item.voteCount ?? 0;
         const avg = item.averageScore !== null ? Number(item.averageScore.toFixed(2)) : 0;
         const total = item.totalScore !== null ? Number(item.totalScore) : 0;
+        const type = item.type === 'group' ? 'Group' : 'Individual';
+        const members = item.members && item.members.length > 0 ? item.members.join(', ') : '—';
         return {
           rank: item.isLocked ? item.rank : 0,
           presentationNumber: item.orderIndex + 1,
           presenterName: item.name,
+          type,
+          members,
           averageScore: avg,
           totalScore: total,
           votesReceived: votes,
@@ -73,11 +77,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       // Sheet 1: Results
       const resultsAoa = [
-        ['Rank', 'Presentation #', 'Presenter', 'Average Score', 'Total Score', 'Votes Received'],
+        ['Rank', 'Presentation #', 'Presenter / Title', 'Type', 'Members', 'Average Score', 'Total Score', 'Votes Received'],
         ...sortedRows.map((r) => [
           r.rank,
           r.presentationNumber,
           r.presenterName,
+          r.type,
+          r.members,
           r.averageScore,
           r.totalScore,
           r.votesReceived,
@@ -88,6 +94,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         { wch: 8 },
         { wch: 16 },
         { wch: 26 },
+        { wch: 14 },
+        { wch: 32 },
         { wch: 15 },
         { wch: 13 },
         { wch: 16 },

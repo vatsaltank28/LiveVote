@@ -12,8 +12,11 @@ import type {
   Room,
   Participant,
   Presenter,
+  PresenterType,
+  PresenterMember,
   Vote,
   VoteProgress,
+  VoteBreakdown,
   LeaderboardItem,
   BackendStatus,
 } from '../types.ts';
@@ -387,6 +390,12 @@ export async function getParticipants(roomId: string): Promise<Participant[]> {
   return store.participants[roomId] || [];
 }
 
+export interface AddPresenterOptions {
+  name?: string;
+  type?: PresenterType;
+  members?: string[];
+}
+
 /**
  * Fetch all presenters for a room
  */
@@ -398,7 +407,43 @@ export async function getPresenters(roomId: string): Promise<Presenter[]> {
       .select('*')
       .eq('room_id', roomId)
       .order('order_index', { ascending: true });
-    if (!error && data) return data;
+
+    if (!error && data) {
+      // Check if any presenter is a group to load members
+      const hasGroups = data.some((p: any) => p.type === 'group');
+      if (hasGroups) {
+        try {
+          const groupIds = data.filter((p: any) => p.type === 'group').map((p: any) => p.id);
+          const { data: membersData, error: memError } = await client
+            .from('presenter_members')
+            .select('*')
+            .in('presenter_id', groupIds)
+            .order('created_at', { ascending: true });
+
+          if (!memError && membersData) {
+            const memberMap: Record<string, string[]> = {};
+            for (const m of membersData) {
+              if (!memberMap[m.presenter_id]) memberMap[m.presenter_id] = [];
+              memberMap[m.presenter_id].push(m.member_name);
+            }
+            return data.map((p: any) => ({
+              ...p,
+              type: p.type || 'individual',
+              show_breakdown: Boolean(p.show_breakdown),
+              members: p.type === 'group' ? (memberMap[p.id] || (p.name ? p.name.split(', ') : [])) : [],
+            }));
+          }
+        } catch {
+          // Gracefully continue with data if presenter_members table is not present
+        }
+      }
+      return data.map((p: any) => ({
+        ...p,
+        type: p.type || 'individual',
+        show_breakdown: Boolean(p.show_breakdown),
+        members: p.type === 'group' ? (p.members || (p.name ? p.name.split(', ') : [])) : [],
+      }));
+    }
     if (error) console.error('Supabase getPresenters error:', error);
     return [];
   }
@@ -408,34 +453,105 @@ export async function getPresenters(roomId: string): Promise<Presenter[]> {
 }
 
 /**
- * Host adds a presenter to the room's roster
+ * Host adds a presenter to the room's roster (Individual or Group)
  */
-export async function addPresenter(roomId: string, name: string): Promise<Presenter> {
+export async function addPresenter(
+  roomId: string,
+  nameOrOptions: string | AddPresenterOptions,
+  typeArg?: PresenterType,
+  membersArg?: string[]
+): Promise<Presenter> {
   const presenterId = generateUUID();
   const presenters = await getPresenters(roomId);
   const nextOrder = presenters.length;
   const now = new Date().toISOString();
-  const cleanName = name.trim();
+
+  let cleanName = '';
+  let cleanType: PresenterType = 'individual';
+  let cleanMembers: string[] = [];
+
+  if (typeof nameOrOptions === 'object' && nameOrOptions !== null) {
+    cleanType = nameOrOptions.type === 'group' ? 'group' : 'individual';
+    cleanMembers = (nameOrOptions.members || []).map((m) => m.trim()).filter(Boolean);
+    cleanName = (nameOrOptions.name || '').trim();
+    if (!cleanName && cleanMembers.length > 0) {
+      cleanName = cleanMembers.join(', ');
+    }
+  } else {
+    cleanType = typeArg === 'group' ? 'group' : 'individual';
+    cleanMembers = (membersArg || []).map((m) => m.trim()).filter(Boolean);
+    const rawName = typeof nameOrOptions === 'string' ? nameOrOptions : '';
+    cleanName = rawName.trim();
+    if (!cleanName && cleanMembers.length > 0) {
+      cleanName = cleanMembers.join(', ');
+    }
+  }
 
   const client = getSupabaseClient();
   if (client) {
-    const { data, error } = await client
+    // Note: show_breakdown is deliberately omitted here so that if the column does not
+    // exist yet in the user's remote database, the insert does not fail with PGRST204.
+    // If the column exists, it automatically defaults to false.
+    const insertPayload: any = {
+      id: presenterId,
+      room_id: roomId,
+      name: cleanName,
+      type: cleanType,
+      order_index: nextOrder,
+      created_at: now,
+    };
+
+    let insertResult = await client
       .from('presenters')
-      .insert({
+      .insert(insertPayload)
+      .select()
+      .single();
+
+    // If an error occurs because an optional new column (e.g. 'type') is missing from the remote schema cache
+    if (insertResult.error && (insertResult.error.code === 'PGRST204' || insertResult.error.message.includes('column'))) {
+      console.warn('Retrying presenter insert with base columns due to schema cache mismatch:', insertResult.error.message);
+      const basePayload = {
         id: presenterId,
         room_id: roomId,
         name: cleanName,
         order_index: nextOrder,
         created_at: now,
-      })
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Supabase addPresenter error:', error);
-      throw new Error(`Failed to add presenter: ${error.message}`);
+      };
+      insertResult = await client
+        .from('presenters')
+        .insert(basePayload)
+        .select()
+        .single();
     }
-    return data;
+
+    if (insertResult.error) {
+      console.error('Supabase addPresenter error:', insertResult.error);
+      throw new Error(`Failed to add presenter: ${insertResult.error.message}`);
+    }
+
+    const data = insertResult.data;
+
+    // Insert members if group presentation
+    if (cleanType === 'group' && cleanMembers.length > 0) {
+      try {
+        const memberRows = cleanMembers.map((m) => ({
+          id: generateUUID(),
+          presenter_id: presenterId,
+          member_name: m,
+          created_at: now,
+        }));
+        await client.from('presenter_members').insert(memberRows);
+      } catch (memErr) {
+        console.warn('Supabase presenter_members insert warning:', memErr);
+      }
+    }
+
+    return {
+      ...data,
+      type: cleanType,
+      members: cleanMembers,
+      show_breakdown: Boolean(data.show_breakdown),
+    };
   }
 
   // Local fallback
@@ -445,6 +561,9 @@ export async function addPresenter(roomId: string, name: string): Promise<Presen
     id: presenterId,
     room_id: roomId,
     name: cleanName,
+    type: cleanType,
+    members: cleanMembers,
+    show_breakdown: false,
     order_index: list.length,
     revealed_at: null,
     voting_opened_at: null,
@@ -465,8 +584,13 @@ export async function addPresenter(roomId: string, name: string): Promise<Presen
 /**
  * Host manually enters presenter name in real-time and reveals them on stage immediately
  */
-export async function createAndRevealPresenter(roomId: string, name: string): Promise<Presenter> {
-  const presenter = await addPresenter(roomId, name);
+export async function createAndRevealPresenter(
+  roomId: string,
+  nameOrOptions: string | AddPresenterOptions,
+  typeArg?: PresenterType,
+  membersArg?: string[]
+): Promise<Presenter> {
+  const presenter = await addPresenter(roomId, nameOrOptions, typeArg, membersArg);
   await revealPresenter(roomId, presenter.id);
   return presenter;
 }
@@ -481,14 +605,16 @@ export async function revealPresenter(roomId: string, presenterId: string): Prom
   if (client) {
     try {
       // 1. Update presenter revealed_at
-      await client
+      const { error: presError } = await client
         .from('presenters')
         .update({ revealed_at: now })
         .eq('id', presenterId)
         .is('revealed_at', null);
 
+      if (presError) throw presError;
+
       // 2. Update room current_presenter_id, set voting_open = false
-      await client
+      const { error: roomError } = await client
         .from('rooms')
         .update({
           current_presenter_id: presenterId,
@@ -496,9 +622,11 @@ export async function revealPresenter(roomId: string, presenterId: string): Prom
         })
         .eq('id', roomId);
 
+      if (roomError) throw roomError;
       return;
-    } catch (err) {
-      console.warn('Supabase revealPresenter error:', err);
+    } catch (err: any) {
+      console.error('Supabase revealPresenter error:', err);
+      throw new Error(err?.message || 'Failed to reveal presenter');
     }
   }
 
@@ -530,19 +658,23 @@ export async function openVoting(roomId: string, presenterId: string): Promise<v
 
   if (client) {
     try {
-      await client
+      const { error: presError } = await client
         .from('presenters')
         .update({ voting_opened_at: now })
         .eq('id', presenterId);
 
-      await client
+      if (presError) throw presError;
+
+      const { error: roomError } = await client
         .from('rooms')
         .update({ voting_open: true })
         .eq('id', roomId);
 
+      if (roomError) throw roomError;
       return;
-    } catch (err) {
-      console.warn('Supabase openVoting error:', err);
+    } catch (err: any) {
+      console.error('Supabase openVoting error:', err);
+      throw new Error(err?.message || 'Failed to open voting');
     }
   }
 
@@ -573,17 +705,20 @@ export async function lockVoting(roomId: string, presenterId: string): Promise<v
   if (client) {
     try {
       // 1. Close voting on room
-      await client.from('rooms').update({ voting_open: false }).eq('id', roomId);
+      const { error: roomError } = await client.from('rooms').update({ voting_open: false }).eq('id', roomId);
+      if (roomError) throw roomError;
 
       // 2. Set locked_at on presenter (which fires server-side Postgres trigger)
-      await client
+      const { error: presError } = await client
         .from('presenters')
         .update({ locked_at: now })
         .eq('id', presenterId);
 
+      if (presError) throw presError;
       return;
-    } catch (err) {
-      console.warn('Supabase lockVoting error:', err);
+    } catch (err: any) {
+      console.error('Supabase lockVoting error:', err);
+      throw new Error(err?.message || 'Failed to lock voting');
     }
   }
 
@@ -617,6 +752,7 @@ export async function lockVoting(roomId: string, presenterId: string): Promise<v
 
 /**
  * One-tap undo last action (e.g. accidentally locked too early or opened voting)
+ * Correctly resets computed scores (total_score and average_score) when unlocking
  */
 export async function undoLastAction(roomId: string, presenterId: string): Promise<void> {
   const client = getSupabaseClient();
@@ -624,27 +760,46 @@ export async function undoLastAction(roomId: string, presenterId: string): Promi
   if (client) {
     try {
       // Check presenter lock status
-      const { data: pres } = await client.from('presenters').select('*').eq('id', presenterId).single();
+      const { data: pres, error: presError } = await client
+        .from('presenters')
+        .select('*')
+        .eq('id', presenterId)
+        .single();
+
+      if (presError) throw presError;
+
       if (pres?.locked_at) {
-        // Re-open voting
-        await client
+        // Re-open voting and reset computed scores to null to prevent stale data
+        const { error: unlockError } = await client
           .from('presenters')
-          .update({ locked_at: null })
+          .update({
+            locked_at: null,
+            total_score: null,
+            average_score: null,
+          })
           .eq('id', presenterId);
-        await client
+
+        if (unlockError) throw unlockError;
+
+        const { error: roomError } = await client
           .from('rooms')
           .update({ voting_open: true })
           .eq('id', roomId);
+
+        if (roomError) throw roomError;
       } else {
         // If voting was opened accidentally, close it back to reveal-only
-        await client
+        const { error: roomError } = await client
           .from('rooms')
           .update({ voting_open: false })
           .eq('id', roomId);
+
+        if (roomError) throw roomError;
       }
       return;
-    } catch (err) {
-      console.warn('Supabase undo error:', err);
+    } catch (err: any) {
+      console.error('Supabase undo error:', err);
+      throw new Error(err?.message || 'Failed to undo action');
     }
   }
 
@@ -657,6 +812,8 @@ export async function undoLastAction(roomId: string, presenterId: string): Promi
   if (room && target) {
     if (target.locked_at) {
       target.locked_at = null;
+      target.total_score = undefined;
+      target.average_score = undefined;
       room.voting_open = true;
     } else {
       room.voting_open = false;
@@ -681,12 +838,36 @@ export async function submitVote(
     return { success: false, error: 'Score must be between 1 and 10' };
   }
 
-  // Save to client local storage for instant tab-revisit recovery
-  recordLocalVote(presenterId, score);
-
   const client = getSupabaseClient(participantId);
   if (client) {
     try {
+      // 1. Verify presenter is not already locked
+      const { data: pres, error: presErr } = await client
+        .from('presenters')
+        .select('locked_at')
+        .eq('id', presenterId)
+        .single();
+
+      if (presErr) throw presErr;
+      if (pres?.locked_at) {
+        return { success: false, error: 'Voting is already locked for this presentation' };
+      }
+
+      // 2. Verify room status
+      const { data: rm } = await client
+        .from('rooms')
+        .select('voting_open, status')
+        .eq('id', roomId)
+        .single();
+
+      if (rm?.status === 'ended') {
+        return { success: false, error: 'The presentation session has already ended' };
+      }
+      if (rm && !rm.voting_open) {
+        return { success: false, error: 'Voting is not open yet' };
+      }
+
+      // 3. Insert vote into Supabase
       const { error } = await client.from('votes').insert({
         presenter_id: presenterId,
         participant_id: participantId,
@@ -695,26 +876,46 @@ export async function submitVote(
       });
 
       if (error) {
-        // Check if duplicate
+        // Unique constraint violation (23505) = already voted, which safely no-ops as success
         if (error.code === '23505' || error.message.includes('unique')) {
-          return { success: true }; // already submitted
+          recordLocalVote(presenterId, score);
+          return { success: true };
         }
-        throw error;
+        console.error('Supabase submitVote error:', error);
+        return { success: false, error: error.message || 'Failed to submit vote' };
       }
+
+      // Record locally ONLY upon confirmed DB write
+      recordLocalVote(presenterId, score);
       return { success: true };
     } catch (err: any) {
-      console.warn('Supabase submitVote error:', err);
-      // If error occurs, fall through to local fallback
+      console.warn('Supabase submitVote exception:', err);
+      return { success: false, error: err?.message || 'Network error submitting vote' };
     }
   }
 
-  // Local fallback
+  // Local fallback (only when Supabase client is not configured)
   const store = loadLocalStore();
+  const room = store.rooms[roomId];
+  const presList = store.presenters[roomId] || [];
+  const pres = presList.find((p) => p.id === presenterId);
+
+  if (pres?.locked_at) {
+    return { success: false, error: 'Voting is already locked for this presentation' };
+  }
+  if (room?.status === 'ended') {
+    return { success: false, error: 'The presentation session has already ended' };
+  }
+  if (room && !room.voting_open) {
+    return { success: false, error: 'Voting is not open yet' };
+  }
+
   store.votes = store.votes || {};
   const list = store.votes[presenterId] || [];
 
   const existing = list.find((v) => v.participant_id === participantId);
   if (existing) {
+    recordLocalVote(presenterId, existing.score);
     return { success: true };
   }
 
@@ -728,6 +929,7 @@ export async function submitVote(
 
   store.votes[presenterId] = list;
   saveLocalStore(store);
+  recordLocalVote(presenterId, score);
 
   broadcastLocal(roomId, {
     type: 'VOTE_SUBMITTED',
@@ -859,9 +1061,14 @@ export async function kickParticipant(roomId: string, participantId: string): Pr
   const client = getSupabaseClient();
   if (client) {
     try {
-      await client.from('participants').delete().eq('id', participantId);
-    } catch (err) {
-      console.warn('Supabase kickParticipant error:', err);
+      const { error } = await client.from('participants').delete().eq('id', participantId);
+      if (error) {
+        console.error('Supabase kickParticipant error:', error);
+        throw error;
+      }
+    } catch (err: any) {
+      console.error('Supabase kickParticipant error:', err);
+      throw new Error(err?.message || 'Failed to remove participant');
     }
   }
 
@@ -883,7 +1090,7 @@ export async function endSession(roomId: string): Promise<void> {
 
   if (client) {
     try {
-      await client
+      const { error } = await client
         .from('rooms')
         .update({
           status: 'ended',
@@ -891,9 +1098,15 @@ export async function endSession(roomId: string): Promise<void> {
           ended_at: now,
         })
         .eq('id', roomId);
+
+      if (error) {
+        console.error('Supabase endSession error:', error);
+        throw error;
+      }
       return;
-    } catch (err) {
-      console.warn('Supabase endSession error:', err);
+    } catch (err: any) {
+      console.error('Supabase endSession error:', err);
+      throw new Error(err?.message || 'Failed to end session');
     }
   }
 
@@ -941,6 +1154,110 @@ export async function getVoteCountsForRoom(
     counts[pId] = (votes[pId] || []).length;
   }
   return counts;
+}
+
+/**
+ * Retrieve vote breakdown (distribution of scores 1-10) for a locked presenter
+ * Only called after voting is locked. Returns count per score value without exposing individual voter identities.
+ */
+export async function getVoteBreakdown(presenterId: string): Promise<VoteBreakdown> {
+  const counts: Record<number, number> = {
+    10: 0, 9: 0, 8: 0, 7: 0, 6: 0, 5: 0, 4: 0, 3: 0, 2: 0, 1: 0,
+  };
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      // 1. Try safe RPC if available
+      const { data: rpcData, error: rpcError } = await client.rpc('get_vote_breakdown', {
+        p_presenter_id: presenterId,
+      });
+
+      if (!rpcError && Array.isArray(rpcData)) {
+        for (const row of rpcData) {
+          const score = Number(row.score);
+          const count = Number(row.count);
+          if (score >= 1 && score <= 10) {
+            counts[score] = count;
+          }
+        }
+        const totalVotes = Object.values(counts).reduce((a, b) => a + b, 0);
+        const maxCount = Math.max(1, ...Object.values(counts));
+        return { counts, totalVotes, maxCount };
+      }
+
+      // Fallback: select scores from votes table directly
+      const { data: votesData, error: votesError } = await client
+        .from('votes')
+        .select('score')
+        .eq('presenter_id', presenterId);
+
+      if (!votesError && votesData) {
+        for (const row of votesData) {
+          const score = Number(row.score);
+          if (score >= 1 && score <= 10) {
+            counts[score] = (counts[score] || 0) + 1;
+          }
+        }
+        const totalVotes = votesData.length;
+        const maxCount = Math.max(1, ...Object.values(counts));
+        return { counts, totalVotes, maxCount };
+      }
+    } catch (err) {
+      console.warn('Supabase getVoteBreakdown error:', err);
+    }
+  }
+
+  // Local fallback
+  const store = loadLocalStore();
+  const votes = (store.votes && store.votes[presenterId]) || [];
+  for (const v of votes) {
+    const score = Number(v.score);
+    if (score >= 1 && score <= 10) {
+      counts[score] = (counts[score] || 0) + 1;
+    }
+  }
+  const totalVotes = votes.length;
+  const maxCount = Math.max(1, ...Object.values(counts));
+  return { counts, totalVotes, maxCount };
+}
+
+/**
+ * Host toggles whether the vote breakdown is shown to students for a locked presenter
+ */
+export async function togglePresenterBreakdown(
+  roomId: string,
+  presenterId: string,
+  showBreakdown: boolean
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { error } = await client
+        .from('presenters')
+        .update({ show_breakdown: showBreakdown })
+        .eq('id', presenterId);
+
+      if (error) {
+        console.error('Supabase togglePresenterBreakdown error:', error);
+        throw error;
+      }
+      return;
+    } catch (err: any) {
+      console.error('Supabase togglePresenterBreakdown error:', err);
+      throw new Error(err?.message || 'Failed to toggle vote breakdown');
+    }
+  }
+
+  // Local fallback
+  const store = loadLocalStore();
+  const list = store.presenters[roomId] || [];
+  const target = list.find((p) => p.id === presenterId);
+  if (target) {
+    target.show_breakdown = showBreakdown;
+    saveLocalStore(store);
+    broadcastLocal(roomId, { type: 'PRESENTERS_UPDATE', presenters: list });
+  }
 }
 
 /**
@@ -993,6 +1310,8 @@ export function buildLeaderboard(
     items.push({
       id: p.id,
       name: p.name,
+      type: p.type || 'individual',
+      members: p.members || [],
       orderIndex: p.order_index,
       averageScore: p.average_score,
       totalScore: p.total_score,
@@ -1011,6 +1330,8 @@ export function buildLeaderboard(
     items.push({
       id: p.id,
       name: p.name,
+      type: p.type || 'individual',
+      members: p.members || [],
       orderIndex: p.order_index,
       averageScore: null,
       totalScore: null,
@@ -1089,6 +1410,27 @@ export function subscribeToRoom(
 
   // Setup Supabase Realtime channel if available
   const client = getSupabaseClient(participantId);
+
+  // Debounce vote progress queries to prevent network saturation when 35-70 students vote
+  let voteDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleVoteProgressUpdate = (votePresenterId?: string) => {
+    if (voteDebounceTimer) clearTimeout(voteDebounceTimer);
+    voteDebounceTimer = setTimeout(async () => {
+      if (isCleanedUp) return;
+      try {
+        const room = await getRoom(roomId);
+        const targetPresenterId = room?.current_presenter_id;
+        if (targetPresenterId && (!votePresenterId || votePresenterId === targetPresenterId)) {
+          const activeOnline = hasPresenceSynced && onlineParticipantIds.size > 0 ? onlineParticipantIds : undefined;
+          const prog = await getVoteProgress(roomId, targetPresenterId, participantId, activeOnline);
+          if (handlers.onVoteProgressUpdate) handlers.onVoteProgressUpdate(prog);
+        }
+      } catch (err) {
+        console.warn('Debounced vote progress update error:', err);
+      }
+    }, 150);
+  };
+
   if (client) {
     try {
       supabaseChannel = client
@@ -1131,9 +1473,15 @@ export function subscribeToRoom(
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'rooms', filter: `id=eq.${roomId}` },
-          (payload) => {
+          async (payload) => {
             if (payload.new && handlers.onRoomUpdate) {
-              handlers.onRoomUpdate(payload.new as Room);
+              const updatedRoom = payload.new as Room;
+              handlers.onRoomUpdate(updatedRoom);
+              if (updatedRoom.current_presenter_id) {
+                const activeOnline = hasPresenceSynced && onlineParticipantIds.size > 0 ? onlineParticipantIds : undefined;
+                const prog = await getVoteProgress(roomId, updatedRoom.current_presenter_id, participantId, activeOnline);
+                if (handlers.onVoteProgressUpdate) handlers.onVoteProgressUpdate(prog);
+              }
             }
           }
         )
@@ -1154,17 +1502,22 @@ export function subscribeToRoom(
             if (handlers.onPresentersUpdate) handlers.onPresentersUpdate(pres);
           }
         )
-        // Listen to incoming votes for live count
+        // Listen to presenter members changes
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'presenter_members' },
+          async () => {
+            const pres = await getPresenters(roomId);
+            if (handlers.onPresentersUpdate) handlers.onPresentersUpdate(pres);
+          }
+        )
+        // Listen to incoming votes for live count (debounced 150ms for scale)
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'votes' },
-          async () => {
-            const room = await getRoom(roomId);
-            if (room?.current_presenter_id) {
-              const activeOnline = hasPresenceSynced && onlineParticipantIds.size > 0 ? onlineParticipantIds : undefined;
-              const prog = await getVoteProgress(roomId, room.current_presenter_id, participantId, activeOnline);
-              if (handlers.onVoteProgressUpdate) handlers.onVoteProgressUpdate(prog);
-            }
+          (payload: any) => {
+            const presId = payload?.new?.presenter_id;
+            scheduleVoteProgressUpdate(presId);
           }
         )
         // Also support Supabase Broadcast messages for instant UX triggers
@@ -1297,6 +1650,10 @@ export function subscribeToRoom(
   // Return unsubscribe cleanup function
   return () => {
     isCleanedUp = true;
+    if (voteDebounceTimer) {
+      clearTimeout(voteDebounceTimer);
+      voteDebounceTimer = null;
+    }
     clearInterval(intervalId);
     window.removeEventListener('pagehide', handlePageUnload);
     window.removeEventListener('beforeunload', handlePageUnload);

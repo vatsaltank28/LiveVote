@@ -18,6 +18,8 @@ import {
   BarChart3,
   Award,
   FileSpreadsheet,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import {
   addPresenter,
@@ -32,7 +34,8 @@ import {
 import { triggerHaptic } from '../../lib/haptics.ts';
 import { LeaderboardView } from '../leaderboard/LeaderboardView.tsx';
 import { ExportModal } from './ExportModal.tsx';
-import type { Room, Presenter, Participant, VoteProgress, LeaderboardItem } from '../../types.ts';
+import { VoteBreakdownCard } from '../common/VoteBreakdownCard.tsx';
+import type { Room, Presenter, PresenterType, Participant, VoteProgress, LeaderboardItem } from '../../types.ts';
 
 interface HostDashboardProps {
   room: Room;
@@ -58,10 +61,35 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
   onToggleProjector,
 }) => {
   const [newPresenterName, setNewPresenterName] = useState('');
+  const [entryType, setEntryType] = useState<PresenterType>('individual');
+  const [groupTitle, setGroupTitle] = useState('');
+  const [groupMembers, setGroupMembers] = useState<string[]>(['', '']);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [hostTab, setHostTab] = useState<'control' | 'roster' | 'leaderboard'>('control');
+
+  const validGroupMembers = groupMembers.map((m) => m.trim()).filter(Boolean);
+  const isGroupValid = validGroupMembers.length >= 2;
+  const isFormValid = entryType === 'individual' ? Boolean(newPresenterName.trim()) : isGroupValid;
+
+  const handleAddGroupMember = () => {
+    setGroupMembers((prev) => [...prev, '']);
+  };
+
+  const handleRemoveGroupMember = (index: number) => {
+    if (groupMembers.length <= 2) return;
+    setGroupMembers((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleGroupMemberChange = (index: number, val: string) => {
+    setGroupMembers((prev) => {
+      const next = [...prev];
+      next[index] = val;
+      return next;
+    });
+  };
 
   const allStudents = participants.filter((p) => !p.is_host);
   const activeStudents = allStudents.filter((s) => s.online !== false);
@@ -73,39 +101,90 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
   const allVoted = voteProgress.totalEligible > 0 && voteProgress.votedCount >= voteProgress.totalEligible;
 
   // Quick Action Handlers
-  const handleAddPresenter = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPresenterName.trim() || isProcessing) return;
+  const handleAddPresenter = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isFormValid || isProcessing) return;
 
+    setActionError(null);
     setIsProcessing(true);
     try {
-      await addPresenter(room.id, newPresenterName.trim());
-      setNewPresenterName('');
+      if (entryType === 'individual') {
+        await addPresenter(room.id, newPresenterName.trim(), 'individual', []);
+        setNewPresenterName('');
+      } else {
+        const finalTitle = groupTitle.trim() || validGroupMembers.join(', ');
+        await addPresenter(room.id, {
+          name: finalTitle,
+          type: 'group',
+          members: validGroupMembers,
+        });
+        setGroupTitle('');
+        setGroupMembers(['', '']);
+      }
       triggerHaptic('light');
+    } catch (err: any) {
+      console.error('Failed to add presenter:', err);
+      setActionError(err?.message || 'Failed to add presenter');
+      triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleCreateAndReveal = async (nameToReveal?: string) => {
-    const targetName = (nameToReveal || newPresenterName).trim();
-    if (!targetName || isProcessing) return;
+    setActionError(null);
+    if (nameToReveal) {
+      setIsProcessing(true);
+      try {
+        await createAndRevealPresenter(room.id, nameToReveal.trim());
+        triggerHaptic('medium');
+      } catch (err: any) {
+        console.error('Failed to reveal presenter:', err);
+        setActionError(err?.message || 'Failed to reveal presenter');
+        triggerHaptic('warning');
+      } finally {
+        setIsProcessing(false);
+      }
+      return;
+    }
+
+    if (!isFormValid || isProcessing) return;
 
     setIsProcessing(true);
     try {
-      await createAndRevealPresenter(room.id, targetName);
-      setNewPresenterName('');
+      if (entryType === 'individual') {
+        await createAndRevealPresenter(room.id, newPresenterName.trim(), 'individual', []);
+        setNewPresenterName('');
+      } else {
+        const finalTitle = groupTitle.trim() || validGroupMembers.join(', ');
+        await createAndRevealPresenter(room.id, {
+          name: finalTitle,
+          type: 'group',
+          members: validGroupMembers,
+        });
+        setGroupTitle('');
+        setGroupMembers(['', '']);
+      }
       triggerHaptic('medium');
+    } catch (err: any) {
+      console.error('Failed to create and reveal presenter:', err);
+      setActionError(err?.message || 'Failed to create and reveal presenter');
+      triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleReveal = async (presenterId: string) => {
+    setActionError(null);
     setIsProcessing(true);
     try {
       await revealPresenter(room.id, presenterId);
       triggerHaptic('medium');
+    } catch (err: any) {
+      console.error('Failed to reveal presenter:', err);
+      setActionError(err?.message || 'Failed to reveal presenter');
+      triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
     }
@@ -113,10 +192,15 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
 
   const handleOpenVoting = async () => {
     if (!currentPresenter || isProcessing) return;
+    setActionError(null);
     setIsProcessing(true);
     try {
       await openVoting(room.id, currentPresenter.id);
       triggerHaptic('medium');
+    } catch (err: any) {
+      console.error('Failed to open voting:', err);
+      setActionError(err?.message || 'Failed to open voting');
+      triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
     }
@@ -124,10 +208,15 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
 
   const handleLockVoting = async () => {
     if (!currentPresenter || isProcessing) return;
+    setActionError(null);
     setIsProcessing(true);
     try {
       await lockVoting(room.id, currentPresenter.id);
       triggerHaptic('success');
+    } catch (err: any) {
+      console.error('Failed to lock voting:', err);
+      setActionError(err?.message || 'Failed to lock voting');
+      triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
     }
@@ -135,9 +224,14 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
 
   const handleUndo = async () => {
     if (!currentPresenter || isProcessing) return;
+    setActionError(null);
     setIsProcessing(true);
     try {
       await undoLastAction(room.id, currentPresenter.id);
+      triggerHaptic('warning');
+    } catch (err: any) {
+      console.error('Failed to undo action:', err);
+      setActionError(err?.message || 'Failed to undo action');
       triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
@@ -155,17 +249,27 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
 
   const handleKick = async (participantId: string, name: string) => {
     if (confirm(`Remove ${name} from the room?`)) {
-      await kickParticipant(room.id, participantId);
-      triggerHaptic('light');
+      setActionError(null);
+      try {
+        await kickParticipant(room.id, participantId);
+        triggerHaptic('light');
+      } catch (err: any) {
+        setActionError(err?.message || 'Failed to remove participant');
+      }
     }
   };
 
   const handleEndSession = async () => {
+    setActionError(null);
     setIsProcessing(true);
     try {
       await endSession(room.id);
       setShowEndConfirm(false);
       triggerHaptic('heavy');
+    } catch (err: any) {
+      console.error('Failed to end session:', err);
+      setActionError(err?.message || 'Failed to end session');
+      triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
     }
@@ -202,12 +306,34 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
         <div className="my-auto py-10 text-center space-y-6">
           {currentPresenter ? (
             <div className="space-y-4">
-              <span className="text-sm uppercase font-extrabold tracking-widest text-indigo-400 bg-indigo-950/80 px-4 py-1.5 rounded-full border border-indigo-800">
-                Presenter #{currentPresenter.order_index + 1}
-              </span>
+              <div className="flex items-center justify-center gap-2">
+                <span className="text-sm uppercase font-extrabold tracking-widest text-indigo-400 bg-indigo-950/80 px-4 py-1.5 rounded-full border border-indigo-800">
+                  Presenter #{currentPresenter.order_index + 1}
+                </span>
+                {currentPresenter.type === 'group' && (
+                  <span className="text-xs uppercase font-extrabold tracking-wider text-purple-400 bg-purple-950/80 px-3.5 py-1.5 rounded-full border border-purple-800 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5" />
+                    Group Presentation
+                  </span>
+                )}
+              </div>
               <h1 className="text-5xl sm:text-7xl font-black text-white tracking-tight">
                 {currentPresenter.name}
               </h1>
+
+              {/* Group Members List for Projector */}
+              {currentPresenter.type === 'group' && currentPresenter.members && currentPresenter.members.length > 0 && (
+                <div className="flex flex-wrap justify-center gap-2 max-w-2xl mx-auto pt-1">
+                  {currentPresenter.members.map((m, idx) => (
+                    <span
+                      key={idx}
+                      className="px-3.5 py-1.5 rounded-xl bg-zinc-800/90 text-zinc-100 text-sm font-semibold border border-zinc-700"
+                    >
+                      {m}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* Status */}
               <div className="pt-4">
@@ -323,6 +449,24 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
         </div>
       </div>
 
+      {/* Action Error Notification */}
+      {actionError && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-800 font-medium flex items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="p-1 text-rose-500 hover:text-rose-800 rounded-lg hover:bg-rose-100 transition-colors cursor-pointer"
+            title="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Tabs on Mobile/Tablet */}
       <div className="flex p-1 bg-zinc-100 rounded-2xl border border-zinc-200 text-xs font-semibold">
         <button
@@ -391,12 +535,32 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
               {currentPresenter ? (
                 <div className="space-y-4">
                   <div>
-                    <span className="text-xs text-indigo-600 font-bold">
-                      Presenter #{currentPresenter.order_index + 1}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-indigo-600 font-bold">
+                        Presenter #{currentPresenter.order_index + 1}
+                      </span>
+                      {currentPresenter.type === 'group' && (
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-purple-700 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200 flex items-center gap-1">
+                          <Users className="w-3 h-3 text-purple-600" />
+                          <span>Group Presentation</span>
+                        </span>
+                      )}
+                    </div>
                     <h1 className="text-3xl sm:text-4xl font-black text-zinc-900 tracking-tight mt-0.5">
                       {currentPresenter.name}
                     </h1>
+                    {currentPresenter.type === 'group' && currentPresenter.members && currentPresenter.members.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {currentPresenter.members.map((member, idx) => (
+                          <span
+                            key={idx}
+                            className="text-xs font-semibold px-2.5 py-1 bg-zinc-100 text-zinc-800 rounded-lg border border-zinc-200"
+                          >
+                            {member}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Live Vote Counter / Voting Progress UI */}
@@ -466,6 +630,15 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {/* Vote Breakdown for Current Presenter when Locked */}
+                  {isLocked && (
+                    <VoteBreakdownCard
+                      presenter={currentPresenter}
+                      roomId={room.id}
+                      isHost={true}
+                    />
                   )}
 
                   {/* BIG HARD-TO-MIS-TAP ACTION BUTTONS */}
@@ -561,44 +734,134 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
               )}
             </div>
 
-            {/* Live Presenter Entry Form */}
-            <div className="bg-white rounded-3xl p-5 border border-zinc-200/90 shadow-sm space-y-3">
+            {/* Live Presenter Entry Form (Individual vs Group) */}
+            <div className="bg-white rounded-3xl p-5 border border-zinc-200/90 shadow-sm space-y-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-zinc-700 block">
-                  Presenter Real-Time Entry
+                  Add Presenter
                 </span>
-                <span className="text-[11px] text-zinc-400">Type name as student presents</span>
+                {/* Individual vs Group Segmented Toggle */}
+                <div className="flex p-0.5 bg-zinc-100 rounded-xl border border-zinc-200 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setEntryType('individual')}
+                    className={`px-3 py-1 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                      entryType === 'individual'
+                        ? 'bg-white text-zinc-900 shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-800'
+                    }`}
+                  >
+                    <span>Individual</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEntryType('group')}
+                    className={`px-3 py-1 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                      entryType === 'group'
+                        ? 'bg-white text-purple-700 font-bold shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-800'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 text-purple-600" />
+                    <span>Group (2+)</span>
+                  </button>
+                </div>
               </div>
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   handleCreateAndReveal();
                 }}
-                className="space-y-2.5"
+                className="space-y-3"
               >
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Enter student or presentation name..."
-                    value={newPresenterName}
-                    onChange={(e) => setNewPresenterName(e.target.value)}
-                    className="flex-1 px-3.5 py-2.5 text-sm bg-zinc-50 border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
+                {entryType === 'individual' ? (
+                  <div>
+                    <label className="text-[11px] font-bold text-zinc-500 uppercase tracking-wider block mb-1">
+                      Student Name
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Alice Johnson..."
+                      value={newPresenterName}
+                      onChange={(e) => setNewPresenterName(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-sm bg-zinc-50 border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-[11px] font-bold text-zinc-500 uppercase tracking-wider block mb-1">
+                        Group or Project Title <span className="text-zinc-400 font-normal lowercase">(optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Team Alpha or Solar Rover..."
+                        value={groupTitle}
+                        onChange={(e) => setGroupTitle(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-zinc-50 border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-[11px] font-bold text-zinc-500 uppercase tracking-wider">
+                          Group Members ({validGroupMembers.length} entered, min 2)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleAddGroupMember}
+                          className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Member</span>
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {groupMembers.map((member, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span className="w-5 text-right text-xs font-mono text-zinc-400 shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <input
+                              type="text"
+                              placeholder={`Student ${idx + 1} name...`}
+                              value={member}
+                              onChange={(e) => handleGroupMemberChange(idx, e.target.value)}
+                              className="flex-1 px-3 py-2 text-sm bg-zinc-50 border border-zinc-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                            />
+                            {groupMembers.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveGroupMember(idx)}
+                                className="p-1.5 text-zinc-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                title="Remove member"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
                   <button
                     type="submit"
-                    disabled={!newPresenterName.trim() || isProcessing}
-                    className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 transition-colors shadow-xs"
+                    disabled={!isFormValid || isProcessing}
+                    className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 transition-colors shadow-xs cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
                     <span>Reveal on Stage Now</span>
                   </button>
                   <button
                     type="button"
-                    onClick={handleAddPresenter}
-                    disabled={!newPresenterName.trim() || isProcessing}
-                    className="px-3.5 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 transition-colors"
+                    onClick={() => handleAddPresenter()}
+                    disabled={!isFormValid || isProcessing}
+                    className="px-3.5 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Queue Only</span>
@@ -620,7 +883,7 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                   No presenters in queue. Add one to begin.
                 </p>
               ) : (
-                <div className="space-y-2 max-h-96 overflow-y-auto">
+                <div className="space-y-2.5 max-h-96 overflow-y-auto">
                   {presenters.map((p) => {
                     const isCurrent = p.id === currentPresenter?.id;
                     const isCompleted = p.locked_at !== null;
@@ -632,30 +895,46 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                           isCurrent
                             ? 'bg-indigo-50/70 border-indigo-300 ring-2 ring-indigo-200'
                             : isCompleted
-                            ? 'bg-zinc-50 border-zinc-200/70 opacity-80'
+                            ? 'bg-zinc-50 border-zinc-200/70 opacity-90'
                             : 'bg-white border-zinc-200'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <span className="text-[10px] font-bold text-zinc-400 uppercase">
-                              #{p.order_index + 1}
-                            </span>
-                            <div className="font-bold text-zinc-900 text-xs sm:text-sm truncate">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-bold text-zinc-400 uppercase">
+                                #{p.order_index + 1}
+                              </span>
+                              {p.type === 'group' && (
+                                <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-1.5 py-0.2 rounded border border-purple-200 flex items-center gap-0.5">
+                                  <Users className="w-2.5 h-2.5" />
+                                  Group ({p.members?.length || 2})
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="font-bold text-zinc-900 text-xs sm:text-sm truncate mt-0.5">
                               {p.name}
                             </div>
+
+                            {p.type === 'group' && p.members && p.members.length > 0 && (
+                              <div className="text-[11px] text-zinc-500 truncate mt-0.5" title={p.members.join(', ')}>
+                                {p.members.join(', ')}
+                              </div>
+                            )}
+
                             {isCompleted && p.average_score !== null && (
-                              <div className="text-xs text-indigo-600 font-bold font-mono">
+                              <div className="text-xs text-indigo-600 font-bold font-mono mt-1">
                                 Avg: {p.average_score.toFixed(2)}/10
                               </div>
                             )}
                           </div>
 
-                          <div>
+                          <div className="shrink-0 flex items-center gap-1.5">
                             {!isCurrent && (
                               <button
                                 onClick={() => handleReveal(p.id)}
-                                className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-lg text-xs font-semibold transition-colors"
+                                className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                               >
                                 {isCompleted ? 'Revisit' : 'Reveal'}
                               </button>

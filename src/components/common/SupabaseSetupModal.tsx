@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS public.presenters (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   room_id UUID NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
+  type VARCHAR(20) NOT NULL DEFAULT 'individual' CHECK (type IN ('individual', 'group')),
+  show_breakdown BOOLEAN NOT NULL DEFAULT false,
   order_index INT NOT NULL DEFAULT 0,
   revealed_at TIMESTAMPTZ,
   voting_opened_at TIMESTAMPTZ,
@@ -54,6 +56,18 @@ CREATE TABLE IF NOT EXISTS public.presenters (
   average_score NUMERIC(4,2),
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
+
+ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS type VARCHAR(20) NOT NULL DEFAULT 'individual';
+ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS show_breakdown BOOLEAN NOT NULL DEFAULT false;
+
+-- 5b. Presenter Members table (for group presentations)
+CREATE TABLE IF NOT EXISTS public.presenter_members (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  presenter_id UUID NOT NULL REFERENCES public.presenters(id) ON DELETE CASCADE,
+  member_name TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+CREATE INDEX IF NOT EXISTS idx_presenter_members_presenter ON public.presenter_members(presenter_id);
 
 -- 6. Votes table with unique constraint
 CREATE TABLE IF NOT EXISTS public.votes (
@@ -88,10 +102,19 @@ CREATE TRIGGER trg_compute_presenter_tally
   BEFORE UPDATE ON public.presenters
   FOR EACH ROW EXECUTE FUNCTION public.compute_presenter_tally();
 
--- 8. Safe Vote Progress RPC
+-- 8. Safe Vote Progress RPC & Vote Breakdown RPC
 CREATE OR REPLACE FUNCTION public.get_vote_count(p_presenter_id UUID)
 RETURNS INT AS $$
   SELECT COUNT(*)::INT FROM public.votes WHERE presenter_id = p_presenter_id;
+$$ LANGUAGE sql STABLE SECURITY DEFINER;
+
+CREATE OR REPLACE FUNCTION public.get_vote_breakdown(p_presenter_id UUID)
+RETURNS TABLE (score INT, count BIGINT) AS $$
+  SELECT score, COUNT(*)::BIGINT AS count
+  FROM public.votes
+  WHERE presenter_id = p_presenter_id
+  GROUP BY score
+  ORDER BY score DESC;
 $$ LANGUAGE sql STABLE SECURITY DEFINER;
 
 -- 9. Table Grants for Anonymous & Authenticated Roles
@@ -107,6 +130,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authent
 ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.presenters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.presenter_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Public read rooms" ON public.rooms;
@@ -134,18 +158,30 @@ CREATE POLICY "Host insert presenters" ON public.presenters FOR INSERT WITH CHEC
 CREATE POLICY "Host update presenters" ON public.presenters FOR UPDATE USING (true);
 CREATE POLICY "Host delete presenters" ON public.presenters FOR DELETE USING (true);
 
+DROP POLICY IF EXISTS "Public read presenter_members" ON public.presenter_members;
+DROP POLICY IF EXISTS "Host insert presenter_members" ON public.presenter_members;
+DROP POLICY IF EXISTS "Host update presenter_members" ON public.presenter_members;
+DROP POLICY IF EXISTS "Host delete presenter_members" ON public.presenter_members;
+CREATE POLICY "Public read presenter_members" ON public.presenter_members FOR SELECT USING (true);
+CREATE POLICY "Host insert presenter_members" ON public.presenter_members FOR INSERT WITH CHECK (true);
+CREATE POLICY "Host update presenter_members" ON public.presenter_members FOR UPDATE USING (true);
+CREATE POLICY "Host delete presenter_members" ON public.presenter_members FOR DELETE USING (true);
+
 DROP POLICY IF EXISTS "Public read votes" ON public.votes;
 DROP POLICY IF EXISTS "Public insert votes" ON public.votes;
 DROP POLICY IF EXISTS "Public update votes" ON public.votes;
+DROP POLICY IF EXISTS "Public delete votes" ON public.votes;
 CREATE POLICY "Public read votes" ON public.votes FOR SELECT USING (true);
 CREATE POLICY "Public insert votes" ON public.votes FOR INSERT WITH CHECK (true);
 CREATE POLICY "Public update votes" ON public.votes FOR UPDATE USING (true);
+CREATE POLICY "Public delete votes" ON public.votes FOR DELETE USING (true);
 
 -- 11. Enable Realtime Publications
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE public.rooms;
   ALTER PUBLICATION supabase_realtime ADD TABLE public.participants;
   ALTER PUBLICATION supabase_realtime ADD TABLE public.presenters;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.presenter_members;
   ALTER PUBLICATION supabase_realtime ADD TABLE public.votes;
 EXCEPTION WHEN undefined_object THEN null;
 END $$;`;
@@ -163,6 +199,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authent
 ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.presenters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.presenter_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Public read rooms" ON public.rooms;
 DROP POLICY IF EXISTS "Public create rooms" ON public.rooms;
@@ -186,12 +223,32 @@ CREATE POLICY "Public read presenters" ON public.presenters FOR SELECT USING (tr
 CREATE POLICY "Host insert presenters" ON public.presenters FOR INSERT WITH CHECK (true);
 CREATE POLICY "Host update presenters" ON public.presenters FOR UPDATE USING (true);
 CREATE POLICY "Host delete presenters" ON public.presenters FOR DELETE USING (true);
+DROP POLICY IF EXISTS "Public read presenter_members" ON public.presenter_members;
+DROP POLICY IF EXISTS "Host insert presenter_members" ON public.presenter_members;
+DROP POLICY IF EXISTS "Host update presenter_members" ON public.presenter_members;
+DROP POLICY IF EXISTS "Host delete presenter_members" ON public.presenter_members;
+CREATE POLICY "Public read presenter_members" ON public.presenter_members FOR SELECT USING (true);
+CREATE POLICY "Host insert presenter_members" ON public.presenter_members FOR INSERT WITH CHECK (true);
+CREATE POLICY "Host update presenter_members" ON public.presenter_members FOR UPDATE USING (true);
+CREATE POLICY "Host delete presenter_members" ON public.presenter_members FOR DELETE USING (true);
 DROP POLICY IF EXISTS "Public read votes" ON public.votes;
 DROP POLICY IF EXISTS "Public insert votes" ON public.votes;
 DROP POLICY IF EXISTS "Public update votes" ON public.votes;
+DROP POLICY IF EXISTS "Public delete votes" ON public.votes;
 CREATE POLICY "Public read votes" ON public.votes FOR SELECT USING (true);
 CREATE POLICY "Public insert votes" ON public.votes FOR INSERT WITH CHECK (true);
-CREATE POLICY "Public update votes" ON public.votes FOR UPDATE USING (true);`;
+CREATE POLICY "Public update votes" ON public.votes FOR UPDATE USING (true);
+CREATE POLICY "Public delete votes" ON public.votes FOR DELETE USING (true);
+
+-- Enable Realtime
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.rooms;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.participants;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.presenters;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.presenter_members;
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.votes;
+EXCEPTION WHEN undefined_object THEN null;
+END $$;`;
 
 export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({
   isOpen,

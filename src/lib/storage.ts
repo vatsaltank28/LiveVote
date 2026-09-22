@@ -34,12 +34,19 @@ export function saveUserSession(session: UserSession): void {
   }
 }
 
-export function loadUserSession(roomId: string): UserSession | null {
+export function loadUserSession(roomId?: string): UserSession | null {
   try {
-    const key = `${LOCAL_STORAGE_KEYS.SESSION_PREFIX}${roomId}`;
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as UserSession;
+    if (roomId) {
+      const key = `${LOCAL_STORAGE_KEYS.SESSION_PREFIX}${roomId}`;
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      return JSON.parse(raw) as UserSession;
+    }
+    const recents = getRecentSessions();
+    if (recents && recents.length > 0) {
+      return recents[0];
+    }
+    return null;
   } catch {
     return null;
   }

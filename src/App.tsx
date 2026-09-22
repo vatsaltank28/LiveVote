@@ -24,6 +24,7 @@ import {
   loadUserSession,
   clearUserSession,
   getOrCreateParticipantId,
+  getLocalVote,
 } from './lib/storage.ts';
 import type {
   Room,
@@ -86,6 +87,14 @@ export default function App() {
     }
     // Check initial backend status
     checkBackendStatus().then(setBackendStatus);
+
+    // Auto-resume active session on page refresh/reload
+    const saved = loadUserSession();
+    if (saved) {
+      handleRejoin(saved).catch((err) => {
+        console.warn('Auto-rejoin on mount failed:', err);
+      });
+    }
   }, []);
 
   // Check celebration confetti when session ends
@@ -112,7 +121,20 @@ export default function App() {
       displayName: session.displayName,
       isHost: session.isHost,
       onRoomUpdate: (updatedRoom) => {
-        setRoom(updatedRoom);
+        setRoom((prev) => {
+          if (prev?.current_presenter_id !== updatedRoom.current_presenter_id) {
+            const newId = updatedRoom.current_presenter_id;
+            const localVote = newId ? getLocalVote(newId) : null;
+            setVoteProgress({
+              votedCount: 0,
+              totalEligible: 1,
+              hasVoted: localVote !== null,
+              myScore: localVote ?? undefined,
+              votedParticipantIds: [],
+            });
+          }
+          return updatedRoom;
+        });
       },
       onParticipantsUpdate: (updatedParts) => {
         setParticipants(updatedParts);
@@ -283,36 +305,45 @@ export default function App() {
 
   // Rejoin handler from stored session
   const handleRejoin = async (storedSession: UserSession) => {
-    const currentRoom = await getRoom(storedSession.roomId);
-    if (!currentRoom) {
-      clearUserSession(storedSession.roomId);
-      alert('This room is no longer active.');
-      return;
-    }
+    try {
+      const currentRoom = await getRoom(storedSession.roomId);
+      if (!currentRoom) {
+        clearUserSession(storedSession.roomId);
+        setKickedNotice('This room is no longer active.');
+        return;
+      }
+      if (currentRoom.status === 'ended') {
+        clearUserSession(storedSession.roomId);
+        setKickedNotice('This presentation session has already ended.');
+        return;
+      }
 
-    const participant = await joinRoom(
-      storedSession.roomId,
-      storedSession.displayName,
-      storedSession.participantId
-    );
+      const participant = await joinRoom(
+        storedSession.roomId,
+        storedSession.displayName,
+        storedSession.participantId
+      );
 
-    const activeSession: UserSession = {
-      ...storedSession,
-      isHost: participant.is_host,
-    };
+      const activeSession: UserSession = {
+        ...storedSession,
+        isHost: participant.is_host,
+      };
 
-    saveUserSession(activeSession);
-    setSession(activeSession);
-    setRoom(currentRoom);
+      saveUserSession(activeSession);
+      setSession(activeSession);
+      setRoom(currentRoom);
 
-    const parts = await getParticipants(currentRoom.id);
-    setParticipants(parts);
-    const pres = await getPresenters(currentRoom.id);
-    setPresenters(pres);
+      const parts = await getParticipants(currentRoom.id);
+      setParticipants(parts);
+      const pres = await getPresenters(currentRoom.id);
+      setPresenters(pres);
 
-    if (currentRoom.current_presenter_id) {
-      const prog = await getVoteProgress(currentRoom.id, currentRoom.current_presenter_id, participant.id);
-      setVoteProgress(prog);
+      if (currentRoom.current_presenter_id) {
+        const prog = await getVoteProgress(currentRoom.id, currentRoom.current_presenter_id, participant.id);
+        setVoteProgress(prog);
+      }
+    } catch (err: any) {
+      console.warn('Rejoin failed:', err);
     }
   };
 

@@ -15,7 +15,9 @@ import {
 import { submitVote } from '../../lib/db.ts';
 import { triggerHaptic } from '../../lib/haptics.ts';
 import { SCORE_LABELS } from '../../lib/constants.ts';
+import { getLocalVote } from '../../lib/storage.ts';
 import { LeaderboardView } from '../leaderboard/LeaderboardView.tsx';
+import { VoteBreakdownCard } from '../common/VoteBreakdownCard.tsx';
 import type { Room, Presenter, Participant, VoteProgress, LeaderboardItem } from '../../types.ts';
 
 interface StudentViewProps {
@@ -41,6 +43,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 }) => {
   const [selectedScore, setSelectedScore] = useState<number | null>(voteProgress.myScore || null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'vote' | 'leaderboard'>('vote');
   const [showRevealAnimation, setShowRevealAnimation] = useState(false);
   const [showCountdown, setShowCountdown] = useState(false);
@@ -49,7 +52,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
   const prevPresenterIdRef = useRef<string | null>(null);
   const prevVotingOpenRef = useRef<boolean>(room.voting_open);
 
-  // Sync selected score if voteProgress updates
+  // Sync selected score if voteProgress updates with a recorded score
   useEffect(() => {
     if (voteProgress.myScore) {
       setSelectedScore(voteProgress.myScore);
@@ -61,8 +64,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
     if (currentPresenter && currentPresenter.id !== prevPresenterIdRef.current) {
       prevPresenterIdRef.current = currentPresenter.id;
       setShowRevealAnimation(true);
+      setSubmitError(null);
       triggerHaptic('medium');
-      setSelectedScore(voteProgress.myScore || null);
+      const localVote = getLocalVote(currentPresenter.id);
+      setSelectedScore(localVote);
 
       const timer = setTimeout(() => {
         setShowRevealAnimation(false);
@@ -98,6 +103,7 @@ export const StudentView: React.FC<StudentViewProps> = ({
 
   const handleScoreSelect = (score: number) => {
     if (voteProgress.hasVoted || !room.voting_open || currentPresenter?.locked_at) return;
+    setSubmitError(null);
     setSelectedScore(score);
     triggerHaptic('light');
   };
@@ -105,13 +111,20 @@ export const StudentView: React.FC<StudentViewProps> = ({
   const handleSubmit = async () => {
     if (!currentPresenter || selectedScore === null || isSubmitting || voteProgress.hasVoted || isLocked || !isVotingOpen) return;
 
+    setSubmitError(null);
     setIsSubmitting(true);
     try {
       const res = await submitVote(currentPresenter.id, participantId, selectedScore, room.id);
       if (res.success) {
         triggerHaptic('success');
         onRefreshProgress();
+      } else {
+        setSubmitError(res.error || 'Failed to submit vote. Please try again.');
+        triggerHaptic('warning');
       }
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Network error submitting vote.');
+      triggerHaptic('warning');
     } finally {
       setIsSubmitting(false);
     }
@@ -234,12 +247,32 @@ export const StudentView: React.FC<StudentViewProps> = ({
             animate={{ y: 0, opacity: 1 }}
             transition={{ delay: 0.2 }}
           >
-            <span className="text-xs font-bold uppercase tracking-widest text-indigo-300 bg-indigo-900/60 px-3 py-1 rounded-full border border-indigo-700">
-              Now Presenting
-            </span>
+            <div className="flex items-center justify-center gap-1.5 flex-wrap">
+              <span className="text-xs font-bold uppercase tracking-widest text-indigo-300 bg-indigo-900/60 px-3 py-1 rounded-full border border-indigo-700">
+                Now Presenting
+              </span>
+              {currentPresenter.type === 'group' && (
+                <span className="text-xs font-bold uppercase tracking-widest text-purple-300 bg-purple-900/60 px-3 py-1 rounded-full border border-purple-700 flex items-center gap-1">
+                  <Users className="w-3 h-3 text-purple-300" />
+                  Group
+                </span>
+              )}
+            </div>
             <h1 className="text-3xl sm:text-4xl font-black mt-3 text-white tracking-tight leading-tight">
               {currentPresenter.name}
             </h1>
+            {currentPresenter.type === 'group' && currentPresenter.members && currentPresenter.members.length > 0 && (
+              <div className="flex flex-wrap justify-center gap-1.5 mt-3 max-w-xs mx-auto">
+                {currentPresenter.members.map((m, idx) => (
+                  <span
+                    key={idx}
+                    className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-indigo-900/80 text-indigo-100 border border-indigo-700"
+                  >
+                    {m}
+                  </span>
+                ))}
+              </div>
+            )}
             <p className="text-xs text-indigo-200 mt-2">
               Pay attention to the presentation! Voting will open when they wrap up.
             </p>
@@ -329,13 +362,33 @@ export const StudentView: React.FC<StudentViewProps> = ({
           <div className="bg-white rounded-3xl p-5 border border-zinc-200/90 shadow-sm relative overflow-hidden">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-100">
-                  <Mic className="w-3 h-3" />
-                  <span>Presenter #{currentPresenter.order_index + 1}</span>
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-100">
+                    <Mic className="w-3 h-3" />
+                    <span>Presenter #{currentPresenter.order_index + 1}</span>
+                  </span>
+                  {currentPresenter.type === 'group' && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
+                      <Users className="w-3 h-3 text-purple-600" />
+                      <span>Group Presentation</span>
+                    </span>
+                  )}
+                </div>
                 <h2 className="text-2xl font-black text-zinc-900 mt-2 tracking-tight">
                   {currentPresenter.name}
                 </h2>
+                {currentPresenter.type === 'group' && currentPresenter.members && currentPresenter.members.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {currentPresenter.members.map((m, idx) => (
+                      <span
+                        key={idx}
+                        className="text-xs font-semibold px-2.5 py-0.5 bg-zinc-100 text-zinc-800 rounded-lg border border-zinc-200"
+                      >
+                        {m}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Status Pill */}
@@ -415,6 +468,17 @@ export const StudentView: React.FC<StudentViewProps> = ({
                       </span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Vote Breakdown shown if host revealed it to the class */}
+              {currentPresenter.show_breakdown && (
+                <div className="mt-4 pt-2 text-left">
+                  <VoteBreakdownCard
+                    presenter={currentPresenter}
+                    roomId={room.id}
+                    isHost={false}
+                  />
                 </div>
               )}
             </div>
@@ -527,6 +591,13 @@ export const StudentView: React.FC<StudentViewProps> = ({
                       <span>Select a Score (1–10)</span>
                     )}
                   </button>
+
+                  {submitError && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
 
                   <p className="text-[11px] text-zinc-400 text-center font-medium">
                     Scores are anonymous to peers. One vote per student.
