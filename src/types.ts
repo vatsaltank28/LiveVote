@@ -38,7 +38,7 @@ export interface Presenter {
   name: string;
   type?: PresenterType;
   members?: string[];
-  show_breakdown?: boolean;
+  breakdown_visible?: boolean;
   order_index: number;
   revealed_at: string | null;
   voting_opened_at: string | null;

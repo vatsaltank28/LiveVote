@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS public.presenters (
   room_id UUID NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   type VARCHAR(20) NOT NULL DEFAULT 'individual' CHECK (type IN ('individual', 'group')),
-  show_breakdown BOOLEAN NOT NULL DEFAULT false,
+  breakdown_visible BOOLEAN NOT NULL DEFAULT false,
   order_index INT NOT NULL DEFAULT 0,
   revealed_at TIMESTAMPTZ,
   voting_opened_at TIMESTAMPTZ,
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS public.presenters (
 );
 
 ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS type VARCHAR(20) NOT NULL DEFAULT 'individual';
-ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS show_breakdown BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS breakdown_visible BOOLEAN NOT NULL DEFAULT false;
 
 -- 5b. Presenter Members table (for group presentations)
 CREATE TABLE IF NOT EXISTS public.presenter_members (
@@ -177,6 +177,12 @@ CREATE POLICY "Public update votes" ON public.votes FOR UPDATE USING (true);
 CREATE POLICY "Public delete votes" ON public.votes FOR DELETE USING (true);
 
 -- 11. Enable Realtime Publications
+ALTER TABLE public.rooms REPLICA IDENTITY FULL;
+ALTER TABLE public.participants REPLICA IDENTITY FULL;
+ALTER TABLE public.presenters REPLICA IDENTITY FULL;
+ALTER TABLE public.presenter_members REPLICA IDENTITY FULL;
+ALTER TABLE public.votes REPLICA IDENTITY FULL;
+
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE public.rooms;
   ALTER PUBLICATION supabase_realtime ADD TABLE public.participants;
@@ -201,6 +207,11 @@ ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.presenters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.presenter_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rooms REPLICA IDENTITY FULL;
+ALTER TABLE public.participants REPLICA IDENTITY FULL;
+ALTER TABLE public.presenters REPLICA IDENTITY FULL;
+ALTER TABLE public.presenter_members REPLICA IDENTITY FULL;
+ALTER TABLE public.votes REPLICA IDENTITY FULL;
 DROP POLICY IF EXISTS "Public read rooms" ON public.rooms;
 DROP POLICY IF EXISTS "Public create rooms" ON public.rooms;
 DROP POLICY IF EXISTS "Public update rooms" ON public.rooms;

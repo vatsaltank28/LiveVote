@@ -30,6 +30,7 @@ import {
   undoLastAction,
   kickParticipant,
   endSession,
+  togglePresenterBreakdown,
 } from '../../lib/db.ts';
 import { triggerHaptic } from '../../lib/haptics.ts';
 import { LeaderboardView } from '../leaderboard/LeaderboardView.tsx';
@@ -272,6 +273,20 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
       triggerHaptic('warning');
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleToggleBreakdown = async (presenterId: string, nextState: boolean) => {
+    setActionError(null);
+    try {
+      await togglePresenterBreakdown(room.id, presenterId, nextState);
+      triggerHaptic('light');
+    } catch (err: any) {
+      console.error('Failed to toggle breakdown visibility:', err);
+      const msg = err?.message || 'Failed to toggle vote breakdown for students';
+      setActionError(msg);
+      triggerHaptic('warning');
+      throw err;
     }
   };
 
@@ -635,9 +650,12 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                   {/* Vote Breakdown for Current Presenter when Locked */}
                   {isLocked && (
                     <VoteBreakdownCard
+                      key={`host-breakdown-${currentPresenter.id}`}
                       presenter={currentPresenter}
                       roomId={room.id}
                       isHost={true}
+                      onToggleBreakdown={handleToggleBreakdown}
+                      onError={(msg) => setActionError(msg)}
                     />
                   )}
 

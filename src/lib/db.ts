@@ -82,6 +82,24 @@ function broadcastLocal(roomId: string, message: ChannelMessage) {
   }
 }
 
+// Active Supabase realtime channels for instant cluster broadcast
+const activeSupabaseChannels: Record<string, any> = {};
+
+export function broadcastSupabaseEvent(roomId: string, event: string, payload: any) {
+  const channel = activeSupabaseChannels[roomId];
+  if (channel) {
+    try {
+      channel.send({
+        type: 'broadcast',
+        event,
+        payload,
+      });
+    } catch {
+      // Ignore broadcast errors
+    }
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Core Database APIs
 // -----------------------------------------------------------------------------
@@ -429,7 +447,7 @@ export async function getPresenters(roomId: string): Promise<Presenter[]> {
             return data.map((p: any) => ({
               ...p,
               type: p.type || 'individual',
-              show_breakdown: Boolean(p.show_breakdown),
+              breakdown_visible: Boolean(p.breakdown_visible),
               members: p.type === 'group' ? (memberMap[p.id] || (p.name ? p.name.split(', ') : [])) : [],
             }));
           }
@@ -440,7 +458,7 @@ export async function getPresenters(roomId: string): Promise<Presenter[]> {
       return data.map((p: any) => ({
         ...p,
         type: p.type || 'individual',
-        show_breakdown: Boolean(p.show_breakdown),
+        breakdown_visible: Boolean(p.breakdown_visible),
         members: p.type === 'group' ? (p.members || (p.name ? p.name.split(', ') : [])) : [],
       }));
     }
@@ -489,9 +507,7 @@ export async function addPresenter(
 
   const client = getSupabaseClient();
   if (client) {
-    // Note: show_breakdown is deliberately omitted here so that if the column does not
-    // exist yet in the user's remote database, the insert does not fail with PGRST204.
-    // If the column exists, it automatically defaults to false.
+    // Note: breakdown_visible defaults to false in the database schema.
     const insertPayload: any = {
       id: presenterId,
       room_id: roomId,
@@ -550,7 +566,7 @@ export async function addPresenter(
       ...data,
       type: cleanType,
       members: cleanMembers,
-      show_breakdown: Boolean(data.show_breakdown),
+      breakdown_visible: Boolean(data.breakdown_visible),
     };
   }
 
@@ -563,7 +579,7 @@ export async function addPresenter(
     name: cleanName,
     type: cleanType,
     members: cleanMembers,
-    show_breakdown: false,
+    breakdown_visible: false,
     order_index: list.length,
     revealed_at: null,
     voting_opened_at: null,
@@ -1228,36 +1244,36 @@ export async function getVoteBreakdown(presenterId: string): Promise<VoteBreakdo
 export async function togglePresenterBreakdown(
   roomId: string,
   presenterId: string,
-  showBreakdown: boolean
+  breakdownVisible: boolean
 ): Promise<void> {
   const client = getSupabaseClient();
   if (client) {
     try {
       const { error } = await client
         .from('presenters')
-        .update({ show_breakdown: showBreakdown })
+        .update({ breakdown_visible: breakdownVisible, room_id: roomId })
         .eq('id', presenterId);
 
       if (error) {
         console.error('Supabase togglePresenterBreakdown error:', error);
         throw error;
       }
-      return;
     } catch (err: any) {
-      console.error('Supabase togglePresenterBreakdown error:', err);
-      throw new Error(err?.message || 'Failed to toggle vote breakdown');
+      console.error('Supabase togglePresenterBreakdown exception:', err);
+      throw new Error(err?.message || 'Failed to toggle vote breakdown for students');
     }
   }
 
-  // Local fallback
+  // Update local fallback store and broadcast to all tabs & clients immediately
   const store = loadLocalStore();
   const list = store.presenters[roomId] || [];
   const target = list.find((p) => p.id === presenterId);
   if (target) {
-    target.show_breakdown = showBreakdown;
+    target.breakdown_visible = breakdownVisible;
     saveLocalStore(store);
-    broadcastLocal(roomId, { type: 'PRESENTERS_UPDATE', presenters: list });
   }
+  broadcastLocal(roomId, { type: 'PRESENTERS_UPDATE', presenters: list });
+  broadcastSupabaseEvent(roomId, 'presenters_update', { presenterId, breakdownVisible });
 }
 
 /**
@@ -1493,13 +1509,16 @@ export function subscribeToRoom(
             refreshState();
           }
         )
-        // Listen to presenter reveals/locks
+        // Listen to presenter reveals/locks and visibility changes
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: 'presenters', filter: `room_id=eq.${roomId}` },
-          async () => {
-            const pres = await getPresenters(roomId);
-            if (handlers.onPresentersUpdate) handlers.onPresentersUpdate(pres);
+          { event: '*', schema: 'public', table: 'presenters' },
+          async (payload: any) => {
+            const pRoomId = payload?.new?.room_id || payload?.old?.room_id;
+            if (!pRoomId || pRoomId === roomId) {
+              const pres = await getPresenters(roomId);
+              if (handlers.onPresentersUpdate) handlers.onPresentersUpdate(pres);
+            }
           }
         )
         // Listen to presenter members changes
@@ -1520,6 +1539,11 @@ export function subscribeToRoom(
             scheduleVoteProgressUpdate(presId);
           }
         )
+        // Listen for immediate broadcast of presenter updates (e.g. breakdown toggled)
+        .on('broadcast', { event: 'presenters_update' }, async () => {
+          const pres = await getPresenters(roomId);
+          if (handlers.onPresentersUpdate) handlers.onPresentersUpdate(pres);
+        })
         // Also support Supabase Broadcast messages for instant UX triggers
         .on('broadcast', { event: 'kick' }, (payload) => {
           if (payload.payload?.participantId && handlers.onParticipantKicked) {
@@ -1539,6 +1563,7 @@ export function subscribeToRoom(
         })
         .subscribe(async (status) => {
           if (status === 'SUBSCRIBED') {
+            activeSupabaseChannels[roomId] = supabaseChannel;
             try {
               await supabaseChannel.track({
                 participantId,
@@ -1662,6 +1687,7 @@ export function subscribeToRoom(
     }
     window.removeEventListener('storage', handleStorageEvent);
     if (supabaseChannel && client) {
+      delete activeSupabaseChannels[roomId];
       try {
         supabaseChannel.send({
           type: 'broadcast',

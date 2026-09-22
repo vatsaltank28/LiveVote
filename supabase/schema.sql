@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.presenters (
   room_id UUID NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   type VARCHAR(20) NOT NULL DEFAULT 'individual' CHECK (type IN ('individual', 'group')),
-  show_breakdown BOOLEAN NOT NULL DEFAULT false,
+  breakdown_visible BOOLEAN NOT NULL DEFAULT false,
   order_index INT NOT NULL DEFAULT 0,
   revealed_at TIMESTAMPTZ,
   voting_opened_at TIMESTAMPTZ,
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS public.presenters (
 
 -- Idempotent column additions for existing setups
 ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS type VARCHAR(20) NOT NULL DEFAULT 'individual';
-ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS show_breakdown BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS breakdown_visible BOOLEAN NOT NULL DEFAULT false;
 
 -- 5b. Presenter Members table (for group presentations)
 CREATE TABLE IF NOT EXISTS public.presenter_members (
@@ -315,6 +315,13 @@ CREATE POLICY "Public delete votes"
 -- ==============================================================================
 -- 11. Enable Supabase Realtime Publication
 -- ==============================================================================
+
+-- Enable full row replication identity so updates always broadcast all columns
+ALTER TABLE public.rooms REPLICA IDENTITY FULL;
+ALTER TABLE public.participants REPLICA IDENTITY FULL;
+ALTER TABLE public.presenters REPLICA IDENTITY FULL;
+ALTER TABLE public.presenter_members REPLICA IDENTITY FULL;
+ALTER TABLE public.votes REPLICA IDENTITY FULL;
 
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE public.rooms;

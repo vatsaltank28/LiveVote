@@ -8,6 +8,8 @@ interface VoteBreakdownCardProps {
   roomId?: string;
   isHost?: boolean;
   title?: string;
+  onToggleBreakdown?: (presenterId: string, nextState: boolean) => Promise<void>;
+  onError?: (errorMessage: string) => void;
 }
 
 export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
@@ -15,21 +17,30 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
   roomId,
   isHost = false,
   title = 'Vote Breakdown (Score Distribution)',
+  onToggleBreakdown,
+  onError,
 }) => {
   const [breakdown, setBreakdown] = useState<VoteBreakdown | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isToggling, setIsToggling] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  // Derive visibility directly from presenter prop
+  const isBreakdownVisible = Boolean(presenter.breakdown_visible);
 
   useEffect(() => {
     let isMounted = true;
+    setBreakdown(null); // Clear previous presenter's breakdown immediately to prevent state bleed
+    setIsLoading(true);
+    setLocalError(null);
+
     const fetchBreakdown = async () => {
-      setIsLoading(true);
       try {
         const data = await getVoteBreakdown(presenter.id);
         if (isMounted) {
           setBreakdown(data);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.warn('Failed to load vote breakdown:', err);
       } finally {
         if (isMounted) setIsLoading(false);
@@ -45,9 +56,19 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
   const handleToggleBreakdown = async () => {
     if (!roomId || !isHost || isToggling) return;
     setIsToggling(true);
+    setLocalError(null);
+    const nextState = !isBreakdownVisible;
     try {
-      const nextState = !presenter.show_breakdown;
-      await togglePresenterBreakdown(roomId, presenter.id, nextState);
+      if (onToggleBreakdown) {
+        await onToggleBreakdown(presenter.id, nextState);
+      } else {
+        await togglePresenterBreakdown(roomId, presenter.id, nextState);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to toggle vote breakdown';
+      console.error('Failed to toggle vote breakdown:', err);
+      setLocalError(msg);
+      onError?.(msg);
     } finally {
       setIsToggling(false);
     }
@@ -78,13 +99,18 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
             onClick={handleToggleBreakdown}
             disabled={isToggling}
             className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              presenter.show_breakdown
+              isBreakdownVisible
                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100'
                 : 'bg-zinc-100 text-zinc-600 border border-zinc-200 hover:bg-zinc-200'
-            }`}
+            } ${isToggling ? 'opacity-60 cursor-wait' : ''}`}
             title="Toggle class visibility"
           >
-            {presenter.show_breakdown ? (
+            {isToggling ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500" />
+                <span>Updating...</span>
+              </>
+            ) : isBreakdownVisible ? (
               <>
                 <Eye className="w-3.5 h-3.5 text-emerald-600" />
                 <span className="hidden sm:inline">Visible to class</span>
@@ -100,6 +126,12 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
           </button>
         )}
       </div>
+
+      {localError && (
+        <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
+          {localError}
+        </div>
+      )}
 
       {/* Content */}
       {isLoading ? (
@@ -176,7 +208,7 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
             </span>
             {isHost && (
               <span className="text-zinc-400 text-[10px]">
-                {presenter.show_breakdown
+                {isBreakdownVisible
                   ? '✓ Students can see this breakdown'
                   : 'Host-only view (toggle above to share)'}
               </span>

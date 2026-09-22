@@ -472,9 +472,10 @@ export const StudentView: React.FC<StudentViewProps> = ({
               )}
 
               {/* Vote Breakdown shown if host revealed it to the class */}
-              {currentPresenter.show_breakdown && (
+              {Boolean(currentPresenter.breakdown_visible) && (
                 <div className="mt-4 pt-2 text-left">
                   <VoteBreakdownCard
+                    key={`student-breakdown-${currentPresenter.id}`}
                     presenter={currentPresenter}
                     roomId={room.id}
                     isHost={false}
