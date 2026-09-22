@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS public.presenters (
   room_id UUID NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   type VARCHAR(20) NOT NULL DEFAULT 'individual' CHECK (type IN ('individual', 'group')),
-  breakdown_visible BOOLEAN NOT NULL DEFAULT false,
+  breakdown_visible BOOLEAN NOT NULL DEFAULT true,
   order_index INT NOT NULL DEFAULT 0,
   revealed_at TIMESTAMPTZ,
   voting_opened_at TIMESTAMPTZ,
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS public.presenters (
 );
 
 ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS type VARCHAR(20) NOT NULL DEFAULT 'individual';
-ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS breakdown_visible BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.presenters ADD COLUMN IF NOT EXISTS breakdown_visible BOOLEAN NOT NULL DEFAULT true;
 
 -- 5b. Presenter Members table (for group presentations)
 CREATE TABLE IF NOT EXISTS public.presenter_members (

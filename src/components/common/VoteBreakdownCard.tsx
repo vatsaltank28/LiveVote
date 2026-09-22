@@ -25,8 +25,8 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
   const [isToggling, setIsToggling] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // Derive visibility directly from presenter prop
-  const isBreakdownVisible = Boolean(presenter.breakdown_visible);
+  // Derive visibility: on by default unless explicitly disabled by host (false)
+  const isBreakdownVisible = presenter.breakdown_visible !== false;
 
   useEffect(() => {
     let isMounted = true;
@@ -115,12 +115,14 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
                 <Eye className="w-3.5 h-3.5 text-emerald-600" />
                 <span className="hidden sm:inline">Visible to class</span>
                 <span className="sm:hidden">Visible</span>
+                <span className="text-[10px] text-emerald-700/80 font-normal hidden md:inline ml-0.5">• Click to hide</span>
               </>
             ) : (
               <>
                 <EyeOff className="w-3.5 h-3.5 text-zinc-400" />
                 <span className="hidden sm:inline">Hidden from class</span>
                 <span className="sm:hidden">Hidden</span>
+                <span className="text-[10px] text-zinc-500 font-normal hidden md:inline ml-0.5">• Click to show</span>
               </>
             )}
           </button>
@@ -207,10 +209,10 @@ export const VoteBreakdownCard: React.FC<VoteBreakdownCardProps> = ({
               <span>{breakdown.totalVotes} voters participated</span>
             </span>
             {isHost && (
-              <span className="text-zinc-400 text-[10px]">
+              <span className="text-zinc-500 text-[10px]">
                 {isBreakdownVisible
-                  ? '✓ Students can see this breakdown'
-                  : 'Host-only view (toggle above to share)'}
+                  ? '✓ Visible to students by default (click toggle above to hide)'
+                  : 'Hidden from students (click toggle above to reveal)'}
               </span>
             )}
           </div>

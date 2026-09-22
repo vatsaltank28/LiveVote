@@ -20,6 +20,8 @@ import {
   FileSpreadsheet,
   AlertCircle,
   X,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   addPresenter,
@@ -942,8 +944,35 @@ export const HostDashboard: React.FC<HostDashboardProps> = ({
                             )}
 
                             {isCompleted && p.average_score !== null && (
-                              <div className="text-xs text-indigo-600 font-bold font-mono mt-1">
-                                Avg: {p.average_score.toFixed(2)}/10
+                              <div className="flex items-center gap-2 mt-1">
+                                <span className="text-xs text-indigo-600 font-bold font-mono">
+                                  Avg: {p.average_score.toFixed(2)}/10
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleBreakdown(p.id, p.breakdown_visible === false);
+                                  }}
+                                  title={p.breakdown_visible === false ? 'Click to show breakdown to class' : 'Click to hide breakdown from class'}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 border transition-colors cursor-pointer ${
+                                    p.breakdown_visible === false
+                                      ? 'bg-zinc-100 text-zinc-600 border-zinc-200 hover:bg-zinc-200'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  {p.breakdown_visible === false ? (
+                                    <>
+                                      <EyeOff className="w-2.5 h-2.5" />
+                                      <span>Hidden</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-2.5 h-2.5" />
+                                      <span>Class Visible</span>
+                                    </>
+                                  )}
+                                </button>
                               </div>
                             )}
                           </div>

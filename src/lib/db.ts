@@ -447,7 +447,7 @@ export async function getPresenters(roomId: string): Promise<Presenter[]> {
             return data.map((p: any) => ({
               ...p,
               type: p.type || 'individual',
-              breakdown_visible: Boolean(p.breakdown_visible),
+              breakdown_visible: p.breakdown_visible !== false,
               members: p.type === 'group' ? (memberMap[p.id] || (p.name ? p.name.split(', ') : [])) : [],
             }));
           }
@@ -458,7 +458,7 @@ export async function getPresenters(roomId: string): Promise<Presenter[]> {
       return data.map((p: any) => ({
         ...p,
         type: p.type || 'individual',
-        breakdown_visible: Boolean(p.breakdown_visible),
+        breakdown_visible: p.breakdown_visible !== false,
         members: p.type === 'group' ? (p.members || (p.name ? p.name.split(', ') : [])) : [],
       }));
     }
@@ -507,12 +507,13 @@ export async function addPresenter(
 
   const client = getSupabaseClient();
   if (client) {
-    // Note: breakdown_visible defaults to false in the database schema.
+    // Breakdown visible defaults to true so participants see it automatically
     const insertPayload: any = {
       id: presenterId,
       room_id: roomId,
       name: cleanName,
       type: cleanType,
+      breakdown_visible: true,
       order_index: nextOrder,
       created_at: now,
     };
@@ -566,7 +567,7 @@ export async function addPresenter(
       ...data,
       type: cleanType,
       members: cleanMembers,
-      breakdown_visible: Boolean(data.breakdown_visible),
+      breakdown_visible: data.breakdown_visible !== false,
     };
   }
 
@@ -579,7 +580,7 @@ export async function addPresenter(
     name: cleanName,
     type: cleanType,
     members: cleanMembers,
-    breakdown_visible: false,
+    breakdown_visible: true,
     order_index: list.length,
     revealed_at: null,
     voting_opened_at: null,
@@ -724,10 +725,10 @@ export async function lockVoting(roomId: string, presenterId: string): Promise<v
       const { error: roomError } = await client.from('rooms').update({ voting_open: false }).eq('id', roomId);
       if (roomError) throw roomError;
 
-      // 2. Set locked_at on presenter (which fires server-side Postgres trigger)
+      // 2. Set locked_at on presenter and ensure vote breakdown is visible by default
       const { error: presError } = await client
         .from('presenters')
-        .update({ locked_at: now })
+        .update({ locked_at: now, breakdown_visible: true })
         .eq('id', presenterId);
 
       if (presError) throw presError;
@@ -747,6 +748,7 @@ export async function lockVoting(roomId: string, presenterId: string): Promise<v
   if (room && target) {
     room.voting_open = false;
     target.locked_at = now;
+    target.breakdown_visible = true;
 
     // Compute tally
     const votesForPres = (store.votes && store.votes[presenterId]) || [];
